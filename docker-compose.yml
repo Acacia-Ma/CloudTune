@@ -1,0 +1,29 @@
+services:
+  cloudtune:
+    # 可通过 NETEASE_IMAGE 覆盖默认的 CNB 镜像地址。
+    image: ${NETEASE_IMAGE:-docker.cnb.cool/acacia_ma/cloudtune:latest}
+    container_name: cloudtune
+    init: true
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      COOKIE_FILE: /app/cookie.txt
+      DATA_DIR: /app/data
+      DOWNLOADS_DIR: /app/downloads
+      ACCESS_COOKIE_SECURE: ${ACCESS_COOKIE_SECURE:-false}
+      FRONTEND_DIST: /app/frontend/dist
+    volumes:
+      - type: bind
+        source: ./cookie.txt
+        target: /app/cookie.txt
+        read_only: false
+        bind:
+          create_host_path: false
+      - ./data:/app/data
+      - ./downloads:/app/downloads
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

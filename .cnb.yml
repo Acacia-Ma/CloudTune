@@ -1,0 +1,48 @@
+main:
+  push:
+    - services:
+        - docker
+      env:
+        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}
+      stages:
+        - name: login to CNB Docker registry
+          script: |
+            set -eu
+            printf '%s' "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" \
+              --username "${CNB_TOKEN_USER_NAME}" --password-stdin
+        - name: build and publish multi-platform image
+          script: |
+            set -eu
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              -t "${IMAGE}:main" \
+              -t "${IMAGE}:latest" \
+              --push .
+
+"v*":
+  tag_push:
+    - services:
+        - docker
+      env:
+        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}
+      stages:
+        - name: login to CNB Docker registry
+          script: |
+            set -eu
+            printf '%s' "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" \
+              --username "${CNB_TOKEN_USER_NAME}" --password-stdin
+        - name: build and publish versioned image
+          script: |
+            set -eu
+            VERSION="${CNB_BRANCH#v}"
+            if ! printf '%s\n' "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Expected a stable semantic-version tag such as v1.2.3; got ${CNB_BRANCH}" >&2
+              exit 1
+            fi
+            MINOR_VERSION="${VERSION%.*}"
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg CLOUDTUNE_RELEASE="${VERSION}" \
+              -t "${IMAGE}:${VERSION}" \
+              -t "${IMAGE}:${MINOR_VERSION}" \
+              --push .

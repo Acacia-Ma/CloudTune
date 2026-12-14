@@ -1,0 +1,323 @@
+{% macro password_toggle(id, label) -%}
+<button type="button" hidden data-toggle="{{id}}" aria-controls="{{id}}" aria-label="显示{{label}}" title="显示{{label}}">
+  <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+    <path class="eye-slash" d="M3 3l18 18"/>
+  </svg>
+</button>
+{%- endmacro %}
+{% macro verification(purpose) %}
+<label for="otp">邮箱验证码</label>
+<div class="mail-code"><input name="otp" id="otp" autocomplete="one-time-code" placeholder="12 位验证码" maxlength="12" required>
+<button type="button" data-code="{{purpose}}">获取验证码</button></div>
+<small role="status" data-mail-status></small>
+{% endmacro %}
+{% macro feedback(kind, message) %}
+<div class="feedback feedback-{{kind}}" role="{{'alert' if kind=='error' else 'status'}}">
+  <span class="feedback-icon" aria-hidden="true">{{ {'success':'✓','error':'!','info':'i'}.get(kind,'i') }}</span>
+  <span>{{ message }}</span>
+  <button type="button" class="feedback-dismiss" aria-label="关闭提示" hidden>×</button>
+</div>
+{% endmacro %}
+{% set notices = get_flashed_messages(with_categories=true) %}
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/assets/vinyl-1.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/assets/vinyl-1.svg">
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/vinyl-touch-1.png">
+    <title>{{ '首次设置' if setup else '账号验证' if recovery else '登录' if login else '设置中心' }} · CloudTune</title>
+<style>{% include 'palettes.css' %}{% include 'studio.css' %}{% include 'access.css' %}</style><script>
+  const media = matchMedia('(prefers-color-scheme: dark)')
+  function applyAppearance() {
+    let prefs = {}
+    try { prefs = JSON.parse(localStorage.getItem('ct_settings')) || {} } catch {}
+    const root = document.documentElement
+    const choice = prefs.theme === 'system' ? (media.matches ? 'dark' : 'light') : prefs.theme
+    root.dataset.palette = ['dark','midnight','pine','cloud','vinyl'].includes(choice) ? choice : 'light'
+    root.dataset.theme = ['light','cloud'].includes(root.dataset.palette) ? 'light' : 'dark'
+    const custom = /^#[a-f0-9]{6}$/i.test(prefs.color)
+    root.toggleAttribute('data-custom-accent', custom)
+    root.style.setProperty('--custom-accent', custom ? prefs.color : '')
+  }
+  applyAppearance()
+  media.addEventListener('change', applyAppearance)
+  window.addEventListener('pageshow', applyAppearance)
+  window.addEventListener('storage', applyAppearance)
+</script></head><body class="music-account">
+<header><div class="wrap"><div class="brand"><b class="mark" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 15v-3a9 9 0 0 1 18 0v3"/><rect x="3" y="13" width="5" height="8" rx="1.5"/><rect x="16" y="13" width="5" height="8" rx="1.5"/></svg></b><strong>CloudTune</strong><span class="subtitle">{{ '账号' if login else '设置中心' }}</span>
+{% if user %}<div class="identity"><div class="account-chip"><b aria-hidden="true">{{user.username[0]|upper}}</b><span>{{user.username}}<small>{{ '管理员' if user.admin else '普通用户' }}</small></span></div><a class="pill" href="/">工作台</a><form method="post" action="{{url_for('access.logout')}}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="pill">退出登录</button></form></div>{% endif %}</div>
+{% if user and user.admin %}<nav aria-label="设置中心">{% for key,label in [('dashboard','数据看板'),('users','用户管理'),('mail','邮件服务'),('audit','操作记录')] %}<a href="{{url_for('access.center',tab=key)}}" {% if tab==key %}aria-current="page"{% endif %}><span aria-hidden="true" class="tab-symbol">{{ {"dashboard":"▥","users":"♙","mail":"✉","audit":"≡"}[key] }}</span>{{label}}</a>{% endfor %}</nav>{% endif %}</div></header>
+<main class="wrap">
+{% if login %}<section class="login{% if setup %} setup{% endif %}" aria-labelledby="login-title">
+<div class="studio-panel login-art"><span class="studio-art" aria-hidden="true"><i></i></span><h1 id="login-title">{{ '创建管理员' if setup else '接受邀请' if recovery=='invite' else '找回密码' if recovery else '欢迎回来' }}</h1></div>
+<div class="auth-body"><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if setup %}
+<label for="setup-code">一次性初始化码</label>
+<input id="setup-code" type="password" name="code" autocomplete="off" maxlength="64" placeholder="粘贴服务器上的初始化码" required autofocus>
+<small>查看首次启动日志或 <code>data/setup-code</code>，有效期 30 分钟。</small>
+{% endif %}
+{% if setup %}
+<label for="nickname">管理员昵称</label>
+<input name="username" id="nickname" minlength="2" maxlength="40" autocomplete="nickname" placeholder="仅用于展示，2–40 个字符" required>
+{% endif %}
+<label for="login-user">登录邮箱</label>
+<input id="login-user" name="email" type="{{ 'email' if setup or recovery else 'text' }}" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="请输入邮箱地址" value="{{ request.form.get('email','') }}" required {% if not setup %}autofocus{% endif %}>
+{% if recovery=='invite' %}<small>请使用受邀邮箱和邮件中的验证码。邀请超过 24 小时请联系管理员重新发送。</small>{% endif %}
+{% if recovery %}{{ verification(recovery) }}{% endif %}
+<label for="login-password">{{ '设置密码' if setup or recovery else '密码' }}</label>
+<div class="password-entry"><input id="login-password" type="password" name="password" autocomplete="{{'new-password' if setup or recovery else 'current-password'}}" {% if setup or recovery %}minlength="15"{% endif %} placeholder="输入密码" maxlength="256" required>
+{{ password_toggle('login-password', '密码') }}</div>
+{% if setup or recovery %}
+<small>15–256 个字符，建议使用不重复的长密码。</small>
+<label for="setup-confirm">确认密码</label>
+<div class="password-entry"><input type="password" id="setup-confirm" name="confirm" autocomplete="new-password" minlength="15" maxlength="256" placeholder="再次输入密码" required>
+{{ password_toggle('setup-confirm', '确认密码') }}</div>
+{% endif %}
+{% if error %}{{ feedback('error',error) }}{% endif %}
+<button class="primary">{{ '完成初始化并登录' if setup else '激活账号' if recovery=='invite' else '重置密码' if recovery else '登录' }}</button></form>
+{% if recovery %}<a class="back-login" href="{{url_for('access.login')}}">返回登录</a>
+{% elif setup %}<p class="login-hint">初始化仅限一次，其他账号由管理员添加。</p>
+{% else %}
+{% if features.recover %}<div class="login-links"><a href="{{url_for('access.recover')}}">忘记密码？</a></div>{% endif %}
+<p class="login-hint">{{ '旧账号首次登录可输入原用户名，登录后绑定邮箱。' if legacy else '账号由管理员分配' }}</p>
+{% endif %}
+</div></section>
+{% elif tab=='mail' %}{% include 'mail_settings.html' %}
+{% elif tab=='users' %}
+<section><div class="heading"><h1>用户管理</h1><small>{{users|length}} 个账号</small></div>
+{% for kind, msg in notices if kind!='success' %}{{ feedback(kind,msg) }}{% endfor %}
+<details class="add-user"{% if notices|selectattr(0,'equalto','error')|list %} open{% endif %}><summary>添加用户</summary>
+<form method="post" action="{{url_for('access.manage_users')}}" class="password-form">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="add">
+<label>登录邮箱<input name="email" type="email" maxlength="254" autocomplete="off" required></label>
+<label>昵称<input name="username" minlength="2" maxlength="40" autocomplete="off" required></label>
+{% if not features.invite %}<label>初始密码（至少 15 个字符）<input type="password" name="password" minlength="15" maxlength="256" autocomplete="new-password" required></label>
+{% else %}<small>邀请邮件将发送到该邮箱，用户使用验证码自行设置密码。</small>{% endif %}
+<button class="primary">{{ '发送邀请' if features.invite else '创建普通用户' }}</button></form></details>
+<div class="member-grid member-heading" aria-hidden="true"><span>用户</span><span>登录邮箱</span><span>角色</span><span>账号状态</span><span>操作</span></div>
+{% for item in users %}
+<div class="member-grid member-row">
+  <strong><b aria-hidden="true">{{item.username[0]|upper}}</b>{{item.username}}</strong>
+  <span class="member-mail">{{masked(item.email)}}</span>
+  <span class="member-role {{ 'is-admin' if item.admin }}">{{ '管理员' if item.admin else '普通用户' }}</span>
+  <div class="member-state"><span class="account-status {% if item.state!='正常' %}pending{% endif %}">{{item.state}}</span>
+  {% if item.invited and item.invite_until>now %}<small title="有效至 {{item.deadline}}（北京时间）">剩余约 {{ ((item.invite_until-now+3599)//3600) ~ ' 小时' if item.invite_until-now>=3600 else ((item.invite_until-now+59)//60) ~ ' 分钟' }}</small>{% endif %}</div>
+{% if not item.admin %}
+<details class="manage-menu" name="manage-user"><summary aria-label="管理 {{item.username}}" title="管理 {{item.username}}">•••</summary><div>
+{% set actions = ([('resend','重新发送邀请')] if features.invite else []) + [('revoke','撤销邀请')] if item.invited else [('reset','重置密码'),('delete','删除用户')] %}
+{% for op,label in actions %}
+<a href="{{url_for('access.center',tab='users',op=op,id=item.id)}}" data-manage="{{op}}" data-id="{{item.id}}" data-version="{{item.version}}" data-user="{{item.username}}">{{label}}</a>
+{% endfor %}</div></details>{% else %}<small class="member-locked">—</small>{% endif %}</div>{% endfor %}
+{% set chosen = users|selectattr('id','equalto',request.args.get('id')|int)|rejectattr('admin')|first %}
+{% set op = request.args.get('op') %}
+{% set operations = {
+  'reset':['重置密码','旧密码和已有会话会立即失效。','生成临时密码'],
+  'delete':['删除用户','删除后，此账号将立即失去访问权限。','确认删除'],
+  'resend':['重新发送邀请','原验证码将失效，邀请有效期重新计算为 24 小时。','确认重新发送'],
+  'revoke':['撤销邀请','将移除未激活账号，原邀请立即失效。','确认撤销']
+} %}
+{% set operation = operations.get(op, operations.delete) %}
+<dialog id="manage-confirm" class="source-dialog" aria-labelledby="manage-title" {% if chosen and op in operations %}open{% endif %}>
+<form method="post" action="{{url_for('access.manage_users')}}"><h2 id="manage-title">{{ operation[0] }} · {{chosen.username if chosen else ''}}</h2>
+<p data-impact>{{ operation[1] }}</p>
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{request.args.get('op','')}}"><input type="hidden" name="username" value="{{chosen.username if chosen else ''}}"><input type="hidden" name="id" value="{{chosen.id if chosen else ''}}"><input type="hidden" name="version" value="{{chosen.version if chosen else ''}}">
+<div class="dialog-actions"><a class="pill" data-cancel href="{{url_for('access.center',tab='users')}}" autofocus>取消</a><button class="danger-action">{{ operation[2] }}</button></div></form></dialog>
+</section>
+{% elif tab=='audit' %}
+<section><div class="heading"><h1>操作记录</h1><small>北京时间 · 最新优先</small></div>
+<form method="get" class="audit-filter"><input type="hidden" name="tab" value="audit">
+<label>操作类型<select name="kind">{% for value,label in [('','全部类型'),('user','用户操作'),('mail','邮件服务'),('domain','历史域名操作')] %}<option value="{{value}}" {% if value==kind %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+<label>昵称或域名<input type="search" name="q" value="{{query}}" maxlength="256" placeholder="输入管理员、昵称或域名"></label>
+<button class="primary">筛选</button>{% if kind or query %}<a href="{{url_for('access.center',tab='audit')}}">清除条件</a>{% endif %}</form>
+{% if events %}<div class="audit-scroll"><table class="audit-table"><thead><tr>{% for col in ['时间','管理员','操作','对象','结果'] %}<th scope="col">{{col}}</th>{% endfor %}</tr></thead>
+<tbody>{% for event in events %}<tr><td>{{event.stamp}}</td><td>{{event.actor}}</td><td>{{event.action}}</td><td>{{event.target}}</td><td>{{event.result}}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p>{{ '没有符合条件的记录。' if kind or query else '暂无操作记录。添加用户或重置密码后，记录会显示在这里。' }}</p>{% endif %}
+<div class="audit-pages">{% if request.args.get('before') %}<a href="{{url_for('access.center',tab='audit',kind=kind,q=query)}}">返回最新记录</a>{% endif %}{% if older %}<a href="{{url_for('access.center',tab='audit',before=older,kind=kind,q=query)}}">查看更早记录</a>{% endif %}</div></section>
+{% elif tab=='reset_result' %}<section class="profile-card"><h1>临时密码已生成</h1><p>请私下交给 {{target}}。临时密码仅在此页展示，可登录一次。</p><pre><code id="temporary-password">{{temporary}}</code></pre><p>有效至 {{expiry}}（北京时间）</p><div class="copy-actions"><button type="button" class="primary" hidden data-copy="temporary-password" aria-live="polite">复制临时密码</button><a href="{{url_for('access.center',tab='users')}}">返回用户管理</a></div></section>
+{% elif tab in ('account','profile') %}<section class="profile-card"><div class="profile-header"><b aria-hidden="true">{{user.username[0]|upper}}</b><div><small>我的账号</small><h1>{{user.username}}</h1></div><span>{{ '管理员' if user.admin else '普通用户' }}</span></div>
+{% if not user.temporary_until and user.email %}
+<div class="profile-links">
+<a href="?tab=profile" {% if tab=='profile' %}aria-current="page"{% endif %}>个人资料</a>
+<a href="?tab=account" {% if tab=='account' %}aria-current="page"{% endif %}>账号安全</a>
+</div>
+{% endif %}
+{% for kind,msg in notices if kind!='success' %}{{ feedback(kind,msg) }}{% endfor %}
+{% if tab=='profile' %}
+<form class="password-form" method="post" action="{{url_for('access.nickname')}}">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>显示昵称<input name="username" autocomplete="nickname" value="{{user.username}}" required minlength="2" maxlength="40"></label>
+<small>2–40 个字符，可使用汉字、字母、数字和 ._-。修改昵称不会改变登录邮箱和播放记录。</small>
+<button class="primary">保存昵称</button>
+</form>
+{% else %}
+{% if not user.temporary_until %}
+{% if user.email %}
+<div class="email-row"><div><small>登录邮箱</small><strong>{{masked(user.email)}}</strong></div>
+<span>{{'已验证' if user.verified else '未验证'}}</span></div>
+<details class="edit-email"><summary>{{'更换邮箱' if user.verified or not features.bind else '验证或更换邮箱'}}</summary>
+{% else %}<h2>绑定登录邮箱</h2><p>首次升级需绑定邮箱。绑定后请用邮箱登录，原用户名将用作昵称。</p>{% endif %}
+<form class="password-form" method="post" action="{{url_for('access.bind_email')}}">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>邮箱地址<input type="email" name="email" autocomplete="email" required maxlength="254" placeholder="输入要绑定的邮箱"></label>
+<div><label for="email-current">当前密码</label><div class="password-entry"><input id="email-current" name="current" type="password" required maxlength="256" autocomplete="current-password">{{password_toggle('email-current','当前密码')}}</div></div>
+{% if features.bind %}{{ verification('bind') }}{% else %}<small>未开启绑定验证，请仔细核对地址。未验证的邮箱无法找回密码。</small>{% endif %}
+<button class="primary">确认绑定</button>
+</form>
+{% if user.email %}</details>{% endif %}
+{% endif %}
+{% if user.email or user.temporary_until %}<h2>修改密码</h2>
+<form method="post" action="{{url_for('access.change_password')}}" class="password-form"><input type="hidden" name="csrf" value="{{csrf}}">
+{% if user.temporary_until %}<p>请使用刚才的临时密码完成修改，然后进入工作台。</p>{% endif %}
+{% for field,label in [('current','临时密码' if user.temporary_until else '当前密码'),('new','新密码'),('confirm','确认新密码')] %}
+<div><label for="password-{{field}}">{{label}}</label><div class="password-entry"><input id="password-{{field}}" type="password" name="{{field}}" autocomplete="{{'current-password' if field=='current' else 'new-password'}}" maxlength="256" {% if field=='new' %}minlength="15" aria-describedby="new-rule"{% endif %} required>
+{{ password_toggle('password-' ~ field, label) }}</div>
+{% if field=='new' %}<small id="new-rule">15–256 个字符，可使用多个词组成长密码。</small>{% endif %}</div>
+{% endfor %}
+{% if password_error %}{{ feedback('error',password_error) }}{% endif %}
+<button class="primary">更新密码</button></form>{% endif %}{% endif %}</section>{% elif tab=='dashboard' %}
+<div class="dash-heading">
+  <div><h1>数据看板</h1><small>{{ week.days[0].date }} — {{ week.days[-1].date }} · UTC+8</small></div>
+  <a class="pill" href="/#stats">接口排行与最近请求 ↗</a>
+</div>
+<div class="metrics">
+  {% for label,value,unit in [('近七天调用',week.total,'次'),('今日调用',week.days[-1].calls,'次'),('活跃天数',week.active,'天')] %}
+  <div><small>{{ label }}</small><strong>{{ value }} <span>{{ unit }}</span></strong></div>
+  {% endfor %}
+</div>
+<div class="dashboard-grid">
+  <section class="trend-panel">
+    <h2>每日调用趋势</h2><small>音乐接口请求次数，含失败请求</small>
+    <ol class="day-chart" aria-label="近七天每日调用次数">
+      {% for day in week.days %}
+      <li>
+        <div class="day-track">
+          {% if day.calls is none %}<span class="untracked" aria-label="未采集">—</span>
+          {% else %}<div class="day-bar" style="height:{{ 80 * day.calls / week.peak }}%"><b>{{ day.calls }}</b></div>{% endif %}
+        </div>
+        <small>{{ day.label }}</small>
+      </li>
+      {% endfor %}
+    </ol>
+    <div class="chart-key"><span>— 未采集</span><span>自 {{week.started}} 开始统计</span></div>
+    <details><summary>查看每日明细</summary><table><thead><tr><th>日期</th><th>调用次数</th></tr></thead><tbody>{% for day in week.days|reverse %}<tr><td>{{day.date}}</td><td>{{day.calls if day.calls is not none else '未采集'}}</td></tr>{% endfor %}</tbody></table></details>
+  </section>
+</div>
+{% endif %}</main>
+<div class="feedback-stack">{% for kind, msg in notices if kind=='success' %}{{ feedback(kind,msg) }}{% endfor %}</div>
+<script>
+  for (const button of document.querySelectorAll('[data-code]')) {
+    button.addEventListener('click', async () => {
+      const form = button.form
+      const status = form.querySelector('[data-mail-status]')
+      const data = new FormData()
+      for (const name of ['csrf','code','email','current']) {
+        const field = form.elements.namedItem(name)
+        if (!field) continue
+        if (!field.reportValidity()) return
+        data.set(name, field.value)
+      }
+      data.set('purpose', button.dataset.code)
+      button.disabled = true
+      status.textContent = '正在发送…'
+      try {
+        const response = await fetch('{{url_for("access.send_email_code")}}', {method:'POST',body:data})
+        status.textContent = (await response.json()).message
+        if (!response.ok) { button.disabled=false; return }
+        form.elements.otp.focus()
+        let left = 60
+        button.textContent = left + ' 秒'
+        const timer = setInterval(() => {
+          button.textContent = --left + ' 秒'
+          if (left <= 0) {
+            clearInterval(timer)
+            button.textContent = '重新发送'
+            button.disabled = false
+          }
+        }, 1000)
+      } catch {
+        status.textContent = '暂时无法发送，请稍后重试。'
+        button.disabled = false
+      }
+    })
+  }
+  const manage = document.getElementById('manage-confirm')
+  if (manage && !manage.open && typeof manage.showModal === 'function') {
+    document.querySelectorAll('[data-manage]').forEach(link => link.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      const menu = link.closest('details')
+      menu.open = false
+      menu.querySelector('summary').focus()
+      const form = manage.querySelector('form')
+      for (const [field, key] of [['username','user'], ['action','manage'], ['id','id'], ['version','version']]) {
+        form.elements.namedItem(field).value = link.dataset[key]
+      }
+      const operation = ({{operations|default({})|tojson}})[link.dataset.manage]
+      manage.querySelector('h2').textContent = link.textContent + ' · ' + link.dataset.user
+      manage.querySelector('[data-impact]').textContent = operation[1]
+      manage.querySelector('button').textContent = operation[2]
+      manage.showModal()
+    }))
+    manage.querySelector('[data-cancel]').onclick = event => { event.preventDefault(); manage.close() }
+  }
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    button.hidden = false
+    button.addEventListener('click', async () => {
+      const target = document.getElementById(button.dataset.copy)
+      try {
+        await navigator.clipboard.writeText(target.textContent)
+        button.textContent = '已复制'
+      } catch {
+        const range = document.createRange()
+        range.selectNodeContents(target)
+        const selection = window.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        button.textContent = '已选中，请手动复制'
+      }
+    })
+  }
+  for (const button of document.querySelectorAll('[data-toggle]')) {
+    const input = document.getElementById(button.dataset.toggle)
+    const label = input.labels[0].textContent
+    button.hidden = false
+    button.addEventListener('click', () => {
+      input.type = input.type === 'password' ? 'text' : 'password'
+      button.title = (input.type === 'password' ? '显示' : '隐藏') + label
+      button.setAttribute('aria-label', button.title)
+    })
+  }
+  const newPassword = document.querySelector('input[name="new"]')
+  if (newPassword) {
+    const form = newPassword.form
+    const current = form.elements.namedItem('current')
+    const confirm = form.elements.namedItem('confirm')
+    const validate = () => {
+      newPassword.setCustomValidity(newPassword.value && newPassword.value === current.value ? '新密码与当前密码相同，请换一个新密码。' : '')
+      confirm.setCustomValidity(confirm.value && confirm.value !== newPassword.value ? '两次输入的新密码不一致。' : '')
+    }
+    form.addEventListener('input', validate)
+    form.addEventListener('submit', event => {
+      validate()
+      if (!form.reportValidity()) event.preventDefault()
+    })
+  }
+  for (const item of document.querySelectorAll('.feedback')) {
+    const close = item.querySelector('.feedback-dismiss')
+    close.hidden = false
+    close.addEventListener('click', () => item.remove())
+    if (item.classList.contains('feedback-success')) {
+      let timer
+      const schedule = () => { clearTimeout(timer); if (!item.matches(':hover, :focus-within')) timer = setTimeout(() => item.remove(), 6000) }
+      item.addEventListener('mouseenter', () => clearTimeout(timer))
+      item.addEventListener('focusin', () => clearTimeout(timer))
+      item.addEventListener('mouseleave', schedule)
+      item.addEventListener('focusout', () => setTimeout(schedule, 0))
+      schedule()
+    }
+  }
+</script></body></html>
+
+
+
+

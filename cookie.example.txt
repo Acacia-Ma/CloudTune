@@ -1,0 +1,4 @@
+# 复制为 cookie.txt，并将 MUSIC_U 占位符替换成你自己的 Cookie。
+MUSIC_U=REPLACE_WITH_YOUR_MUSIC_U
+os=pc
+appver=8.9.70

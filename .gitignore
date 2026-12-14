@@ -1,0 +1,62 @@
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.npm-cache/
+
+# Python environments, bytecode, and test artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest-codex-*/
+.pytest-temp*/
+.pytest-tmp*/
+pytest-cache-files-*/
+**/.pytest-tmp*/
+**/pytest-cache-files-*/
+
+# Runtime data and credentials
+.env
+.env.*
+!.env.example
+cookie.txt
+cookie.*.txt
+!cookie.example.txt
+downloads/
+*.log
+
+# Local caches and downloaded tools
+.npm-cache/
+.tools/
+
+# Local implementation/review workspace
+.superpowers/
+
+# Operating system files
+Thumbs.db
+.DS_Store
+
+/data/
+
+# Private backups, databases and initialization files
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bak
+cookie.txt.*
+setup-code*
+.setup-code*
+.setup-complete
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+.npmrc
+.netrc

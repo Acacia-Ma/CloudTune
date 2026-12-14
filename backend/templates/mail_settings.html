@@ -1,0 +1,152 @@
+<section>
+  <div class="heading"><h1>邮件服务</h1><small class="mail-state">{{ '已启用' if options.enabled else '未启用' }}</small></div>
+  {% if features.bind and not user.verified %}
+  <p>你的登录邮箱尚未验证。<a href="?tab=account">前往账号安全验证</a></p>
+  {% endif %}
+  <form id="smtp" method="post" action="{{url_for('access.configure_mail')}}" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <input type="hidden" name="revision" value="{{revision}}">
+    <div class="smtp-grid">
+      <div class="smtp-panel">
+        <h2>发件账号</h2>
+        <label>邮箱服务商<select id="provider">
+          {% for label,values in presets.items() %}<option value="{{label}}" {% if values==(options.host,options.port,options.security) %}selected{% endif %}>{{label}}</option>{% endfor %}
+          <option value="">自定义</option>
+        </select></label>
+        <small id="oauth" hidden>当前仅支持账号和授权码。要求 OAuth 认证的邮箱无法连接。</small>
+        <details id="smtp-advanced"><summary>连接参数 <small id="smtp-endpoint"></small></summary>
+        <label>SMTP 服务器<input required name="host" maxlength="253" value="{{options.host}}" spellcheck="false"></label>
+        <div class="smtp-pair">
+          <label>加密方式<select name="security"><option value="ssl">SSL/TLS</option><option value="starttls" {% if options.security=='starttls' %}selected{% endif %}>STARTTLS</option></select></label>
+          <label>端口<input type="number" name="port" min="1" max="65535" required value="{{options.port}}"></label>
+        </div>
+        </details>
+        <label>发件邮箱<input name="sender" type="email" required maxlength="254" placeholder="music@example.com" value="{{options.sender}}"></label>
+        <label>发件人名称<input name="name" maxlength="48" value="{{options.name}}"></label>
+        <label>SMTP 登录账号<input name="username" maxlength="254" placeholder="默认使用发件邮箱" value="{{options.username if options.username!=options.sender else ''}}"></label>
+        <div><label for="smtp-secret">SMTP 授权码</label><div class="password-entry">
+          <input type="password" autocomplete="new-password" name="secret" id="smtp-secret" maxlength="1024" {% if not has_secret %}required{% endif %} placeholder="{{'已保存，留空沿用' if has_secret else '填写服务商提供的授权码'}}">
+          {{password_toggle('smtp-secret','授权码')}}</div></div>
+      </div>
+      <div class="smtp-side">
+        <div class="smtp-panel">
+          <label class="smtp-switch"><strong>启用邮件服务</strong><input type="checkbox" role="switch" name="enabled" {% if options.enabled %}checked{% endif %}></label>
+          <small>关闭后保留下方选择，仍可发送测试邮件。</small>
+          {% set help = {
+            'bind':'更换登录邮箱时，向新地址发送验证码。',
+            'invite':'管理员添加用户后发邮件，由受邀人设置密码。关闭后由管理员设置初始密码。',
+            'recover':'允许已验证邮箱通过验证码找回密码。',
+            'password_notice':'用户修改或找回密码后，通知已验证邮箱。',
+            'email_notice':'登录邮箱变更后，通知已验证的原邮箱。'
+          } %}
+          {% for field,label in switches.items() %}
+          <label class="smtp-switch"><span>{{label}}<small>{{help[field]}}</small></span><input type="checkbox"  role="switch" name="{{field}}" {% if field in options.features %}checked{% endif %}></label>
+          {% endfor %}
+        </div>
+        <div class="smtp-panel">
+          <h2>测试与保存</h2>
+          <small id="last-test">{% if last_test %}最近草稿测试 · {{last_test[1]}} · {{last_test[0]}}（北京时间）{% else %}尚未测试{% endif %}</small>
+          <label>测试收件邮箱<input id="recipient" type="email" maxlength="254" placeholder="仅测试时填写"></label>
+          <div><label for="smtp-current">管理员当前密码</label><div class="password-entry">
+            <input type="password" name="current" id="smtp-current" required maxlength="256" autocomplete="current-password" placeholder="每次操作均需验证">
+            {{password_toggle('smtp-current','管理员当前密码')}}</div></div>
+          <small>测试使用当前填写的参数。保存后立即生效，已发出的验证码将失效。</small>
+          <div class="smtp-actions">
+            <button name="action" value="test" type="submit">发送测试邮件</button>
+            <button name="action" value="save" type="submit" class="primary">保存设置</button>
+          </div>
+          {% if options.enabled %}<button type="submit" name="action" value="disable" formnovalidate>仅停用服务，保留原配置</button>{% endif %}
+          <div id="smtp-result" role="status"></div>
+        </div>
+      </div>
+    </div>
+  </form>
+</section>
+<script>
+(() => {
+  const presets = {{presets|tojson}}
+  const form = document.getElementById('smtp')
+  const fields = form.elements
+  const provider = document.getElementById('provider')
+  const recipient = document.getElementById('recipient')
+  const result = document.getElementById('smtp-result')
+  const advanced = document.getElementById('smtp-advanced')
+  const signature = () => JSON.stringify(Array.from(new FormData(form)).filter(([key])=>key!=='current' && key!=='secret'))
+  const initial = signature()
+  let saved = false
+  window.addEventListener('beforeunload',event => {
+    if (!saved && (fields.secret.value || form.getAttribute('aria-busy')==='true' || signature()!==initial)) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+  })
+  const identify = () => {
+    document.getElementById('smtp-endpoint').textContent = fields.host.value + ' · ' + fields.port.value
+    provider.value = Object.keys(presets).find(key => {
+      const [host,port,security] = presets[key]
+      return fields.host.value === host && Number(fields.port.value) === port && fields.security.value === security
+    }) || ''
+    document.getElementById('oauth').hidden = fields.host.value !== presets.Outlook[0]
+  }
+  identify()
+  advanced.open = !provider.value
+  form.addEventListener('invalid', event => {
+    if (advanced.contains(event.target)) advanced.open=true
+  }, true)
+  provider.onchange = () => {
+    advanced.open = !provider.value
+    if (provider.value) {
+      const [host,port,security] = presets[provider.value]
+      fields.host.value = host
+      fields.port.value = port
+      fields.security.value = security
+      identify()
+    } else {
+      fields.host.value = ''
+      fields.host.focus()
+      identify()
+    }
+    fields.secret.value = ''
+  }
+  fields.security.onchange = () => {
+    fields.port.value = fields.security.value === 'ssl' ? 465 : 587
+    identify()
+  }
+  for (const field of [fields.host,fields.port]) field.oninput = identify
+  form.oninput = () => { result.textContent = '' }
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const action = event.submitter?.value || 'test'
+    if (!fields.current.reportValidity()) return
+    recipient.required = action === 'test'
+    const valid = action !== 'test' || recipient.reportValidity()
+    recipient.required = false
+    if (!valid || form.ariaBusy === 'true') return
+    const data = new FormData(form)
+    data.set('action',action)
+    if (action === 'test') data.set('recipient',recipient.value)
+    form.setAttribute('aria-busy','true')
+    const controls = form.querySelectorAll('button,input,select')
+    controls.forEach(item => item.disabled = true)
+    result.dataset.state = ''
+    result.textContent = action === 'test' ? '正在发送测试邮件…' : '正在保存…'
+    try {
+      const response = await fetch(form.getAttribute('action'),{method:'POST',body:data,redirect:'error'})
+      const info = await response.json()
+      if (response.ok && action !== 'test') { saved=true; location.reload(); return }
+      if (action==='test' && (response.ok || response.status===502)) {
+        document.getElementById('last-test').textContent='最近草稿测试 · '+(response.ok?'成功':'失败')+' · '+new Date().toLocaleString('zh-CN')+'（本机时间）'
+      }
+      result.dataset.state = response.ok ? 'ok' : 'error'
+      result.textContent = info.message
+    } catch {
+      result.dataset.state = 'error'
+      result.textContent = '无法确认操作结果，请检查网络和登录状态。'
+    } finally {
+      fields.current.value = ''
+      controls.forEach(item => item.disabled = false)
+      form.removeAttribute('aria-busy')
+    }
+  }
+})()
+</script>

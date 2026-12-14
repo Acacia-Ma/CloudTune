@@ -1,0 +1,50 @@
+/* Artwork used on the workbench and the account page. */
+.studio-panel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: #f4f6e9;
+  background: linear-gradient(110deg, var(--art-start), var(--art-mid) 58%, var(--art-end));
+}
+.studio-art {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  width: 270px;
+  aspect-ratio: 1;
+  top: 50%;
+  right: 5%;
+  transform: translateY(-46%) rotate(-12deg);
+  background: var(--sleeve);
+  box-shadow: 0 5px 20px #0c281e52;
+}
+/* Shared by the server-rendered login and the Vue players. */
+.vinyl-disc, .studio-art i {
+  border-radius:50%;
+  background:
+    radial-gradient(circle,transparent 62%,#0005 67%,#ffffff20 68%,#111216 69%),
+    repeating-radial-gradient(circle,#17181b 0 1.6px,#313239 1.9px,#1f2025 2.8px,#15161a 3.5px);
+  box-shadow:inset 0 0 0 1px #ffffff24,inset 0 -5px 12px #0004,0 5px 13px #0004;
+}
+.vinyl-disc::after, .studio-art i::after {
+  content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  mask:radial-gradient(circle,transparent var(--label-edge,26%),black calc(var(--label-edge,26%) + 1%) 67%,transparent 69%);
+  background:conic-gradient(from 22deg,transparent,#fff3 9%,#fff1 12%,transparent 20%,transparent 48%,#fff2 58%,transparent 70%);
+}
+.studio-art i { position:absolute; inset:6%; }
+.studio-art i::before, .sample-disc::before {
+  content:""; position:absolute; inset:32%; border-radius:50%;
+  background:radial-gradient(circle,#161619 0 6%,transparent 7% 52%,#0002 53% 54%,transparent 55%),
+    linear-gradient(125deg,#fff3,transparent 50%,#0003),var(--label-color,var(--primary));
+  box-shadow:0 0 0 2px #101115,0 0 0 4px #ffffff14;
+}
+.studio-art i::before { animation:label-spin 16s linear infinite paused; }
+.has-playback .studio-art i::before { animation-play-state:running; }
+@keyframes label-spin { to { transform:rotate(1turn); } }
+.studio-art::after {
+  content:""; position:absolute; top:8%; right:7%; width:3.4%; height:42%;
+  border-radius:6px; transform-origin:top; transform:rotate(20deg);
+  background:linear-gradient(0deg,#24262c 0 7%,#aab0af 8% 10%,transparent 11%),
+    linear-gradient(90deg,#484c50,#abb1b3 26%,#f9f9f2 47%,#92989a 72%,#51575b);
+  box-shadow:2px 4px 5px #0006;
+}
