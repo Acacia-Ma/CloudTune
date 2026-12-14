@@ -11,9 +11,9 @@
 import logging
 import os
 import sys
+import re
 import sqlite3
 import tempfile
-from . import usage
 import time
 import secrets
 import requests
@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from . import usage
+from .runtime_storage import DB_HINT
 from .access import access, configure_access, guard_access, current_user
 from flask import Flask, g, request, send_file, send_from_directory, Response
 
@@ -259,9 +261,13 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     if test_config:
         app.config.update(test_config)
 
-    app.config['USAGE_DATABASE'] = usage.database_path(app.config['DOWNLOADS_DIR'])
-    usage.initialize(app)
-    configure_access(app)
+    try:
+        app.config['USAGE_DATABASE'] = usage.database_path(app.config['DOWNLOADS_DIR'])
+        usage.initialize(app)
+        configure_access(app)
+    except (sqlite3.Error, OSError, RuntimeError):
+        app.logger.error('账号存储初始化失败。%s', DB_HINT)
+        raise
     os.environ['COOKIE_FILE'] = str(app.config['COOKIE_FILE'])
     config.downloads_dir = str(app.config['DOWNLOADS_DIR'])
     api_service.downloads_path = Path(config.downloads_dir).resolve()
@@ -324,7 +330,7 @@ def after_request(response: Response) -> Response:
             try:
                 usage.record_call()
             except sqlite3.Error:
-                app.logger.exception('无法保存音乐接口调用统计')
+                app.logger.error('无法保存音乐接口调用统计。%s', DB_HINT)
         ep = REQUEST_STATS['endpoints'].setdefault(path, {
             'name': PATH_NAMES.get(path, path), 'count': 0,
             'total_ms': 0.0, 'errors': 0, 'last': None
@@ -356,9 +362,19 @@ def after_request(response: Response) -> Response:
         })
         del REQUEST_STATS['recent'][15:]
 
-    if request.blueprint == 'access':
-        return response
-    if request.endpoint not in ('frontend_asset', 'liveness'):
+    immutable = (
+        request.endpoint == 'frontend_asset' and request.method in ('GET', 'HEAD')
+        and response.status_code in (200, 206, 304)
+        and re.search(r'-[A-Za-z0-9_-]{8,}\.[a-zA-Z0-9]+$', request.view_args['filename'])
+    )
+    if immutable:
+        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    else:
+        response.headers['CDN-Cache-Control'] = 'no-store'
+        response.headers['Surrogate-Control'] = 'no-store'
+        if request.blueprint == 'access':
+            response.headers['Cache-Control'] = 'no-store'
+            return response
         response.headers['Cache-Control'] = 'private, no-store'
         response.vary.update(['Cookie', 'Authorization', 'Origin', 'Referer'])
 
@@ -384,6 +400,24 @@ def handle_not_found(e):
     return APIResponse.error("请求的资源不存在", 404)
 
 
+@app.errorhandler(sqlite3.Error)
+def database_unavailable(error):
+    reference = secrets.token_hex(8)
+    app.logger.error('数据库访问失败 request_id=%s endpoint=%s error=%s path=%s。%s',
+                     reference, request.endpoint, getattr(error, 'sqlite_errorname', type(error).__name__),
+                     app.config['USAGE_DATABASE'], DB_HINT)
+    page = request.endpoint == 'index' or (
+        request.blueprint == 'access' and request.endpoint not in ('access.access_state', 'access.send_email_code')
+    )
+    if page and not request.is_json and request.accept_mimetypes.best != 'application/json':
+        # The access blueprint's normal template context also queries SQLite.
+        html = app.jinja_env.get_template('maintenance.html').render(request_id=reference)
+        return html, 503, {'Retry-After': '30'}
+    body, status = APIResponse.error('服务器内部错误，请稍后重试', 500, 'service_error')
+    body['request_id'] = reference
+    return body, status
+
+
 @app.errorhandler(500)
 def handle_internal_error(e):
     """处理500错误"""
@@ -402,7 +436,6 @@ def frontend_asset(filename: str):
     return send_from_directory(
         Path(app.config['FRONTEND_DIST']) / 'assets',
         filename,
-        max_age=31536000,
     )
 
 

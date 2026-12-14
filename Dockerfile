@@ -39,7 +39,7 @@ RUN mkdir -p /app/downloads \
 EXPOSE 5000
 
 HEALTHCHECK --interval=60s --timeout=10s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/live', timeout=5)"]
+    CMD ["gosu", "10001:10001", "python", "-I", "/app/backend/runtime_storage.py", "health"]
 
 # The entrypoint fixes bind mounts, then drops Gunicorn to the app user.
 USER root

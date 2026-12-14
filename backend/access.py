@@ -190,11 +190,13 @@ def deny(message, status):
 
 
 def guard_access():
+    if request.endpoint in ('frontend_asset', 'liveness'):
+        return None
     if session.get('sid') and request.endpoint not in (
-            'access.center', 'access.change_password', 'access.logout', 'access.access_state', 'liveness'):
+            'access.center', 'access.change_password', 'access.logout', 'access.access_state'):
         user = current_user()
         if user and not user['email'] and not user['temporary_until'] and request.endpoint not in (
-                'access.bind_email', 'access.send_email_code', 'frontend_asset'):
+                'access.bind_email', 'access.send_email_code'):
             if request.endpoint in ('index', 'access.login'):
                 return redirect(url_for('access.center', tab='account'))
             if request.blueprint == 'access' or request.endpoint in ('request_stats', 'health_check', 'api_info'):
@@ -203,7 +205,7 @@ def guard_access():
             if request.endpoint in ('index', 'access.login', 'access.closed_registration'):
                 return redirect(url_for('access.center', tab='account'))
             return deny('请先设置自己的新密码', 403)
-    if not request.endpoint or request.endpoint in ('frontend_asset', 'liveness') or request.blueprint == 'access':
+    if not request.endpoint or request.blueprint == 'access':
         return None
     if request.endpoint == 'index':
         if not current_user():

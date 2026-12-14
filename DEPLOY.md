@@ -18,7 +18,7 @@ mkdir -p downloads data
 touch cookie.txt
 ```
 
-Put a Cookie you are authorized to use in `cookie.txt` using your server's text editor. On each container start, the entrypoint sets the Cookie file to owner `root`, group `10001`, and mode `0440`, then assigns the downloads tree to `10001:10001`. This allows the application to read the Cookie without being able to change it. The Cookie bind mount must be writable for the short root initialization step. After replacing the Cookie file, restart the container so the entrypoint reapplies its owner and mode.
+Put a Cookie you are authorized to use in `cookie.txt` using your server's text editor. On each container start, the entrypoint sets the Cookie file to owner `root`, group `10001`, and mode `0440`, then assigns the data and downloads directories and known application files to `10001:10001`. This allows the application to read the Cookie without being able to change it. The Cookie bind mount must be writable for the short root initialization step. After replacing the Cookie file, restart the container so the entrypoint reapplies its owner and mode.
 
 Set `NETEASE_IMAGE` to the published image. Then start the service:
 
@@ -96,7 +96,24 @@ docker compose exec cloudtune cat /app/data/setup-code
 - 音乐接口支持匿名调用。博客后端可按旧版路径和参数直接请求；工作台需要登录，统计、详细健康信息和 API 服务信息需要管理员权限。
 - 设置中心的每日调用按 UTC+8 汇总在数据卷 ./data/.usage.sqlite3，服务重启后继续累计。首次启用前的日期显示「未采集」。
 - 升级时请同时更新 Compose，挂载 ./data:/app/data 并设置 DATA_DIR=/app/data。停止旧服务再启动新版；首次启动会复制旧 downloads/.usage.sqlite3（包括账号及统计），已有目标数据库优先。确认账号和统计正常后将旧库移到私有备份位置，避免以后误恢复过期密码。迁移后请在停服时备份 data 目录及 cookie.txt；回滚旧版前应把最新数据库恢复到旧版使用的位置。
-- 反向代理应保留对外 Host（含非默认端口）。生产版 Flask 同时提供页面和 API，健康探针使用无需认证的 /live。当前 Compose 为单 worker；默认会话签名密钥在进程重启时轮换。
+- 反向代理应保留对外 Host（含非默认端口）。生产版 Flask 同时提供页面和 API，容器健康检查同时验证 /live 和账号数据库。当前 Compose 为单 worker；默认会话签名密钥在进程重启时轮换。
+
+### 宝塔权限与健康检查
+
+使用独立的 `data` 和 `downloads` 目录。启动时容器将这两个目录设置为 `10001:10001`、`0700`，数据库及其日志、初始化标记、初始化码、邮件密钥和匹配命名规则的音频缓存设置为 `0600`。不会递归修改其他目录。Cookie 文件由 root 持有，应用组只读，权限为 `0440`。请勿在宝塔里统一将目录改为 `600`，目录需要执行权限才能进入。
+
+以下示例适用于旧容器名和宿主机端口 14359。新部署请按实际名称和端口替换。
+
+```sh
+docker inspect --format '{{.State.Health.Status}}' netease-url-vue
+docker exec -u 10001:10001 netease-url-vue python -I /app/backend/runtime_storage.py health
+curl -I http://127.0.0.1:14359/
+```
+
+- `/live` 返回 204 只说明进程能应答。容器还会用应用账号打开已有数据库，检查账号及会话表，尝试取得写锁后立即回滚。未登录访问首页通常返回 302 并跳转登录。
+- 运行中账号库不可用时，网页返回 503。可用页面编号在容器日志中查找原因。启动时数据库无法初始化会阻止应用启动，此时请查看容器日志。
+- 若宝塔再次改变权限，确认挂载正确并备份后，执行 `docker restart netease-url-vue` 重新应用权限。健康状态异常本身不会触发此修复。若数据库缺失或损坏，请恢复备份，保留 `.setup-complete`。
+- CDN 仅对带构建哈希的 `/assets/` 静态资源使用长期缓存。首页、账号页面、接口、下载、重定向和错误响应应跳过缓存。检查 CDN 是否强制覆盖源站响应头，按需清除旧缓存。建议使用 HTTPS 回源并校验证书。
 
 ### 管理员应急重置
 

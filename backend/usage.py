@@ -15,8 +15,10 @@ def today():
     return datetime.now(ZONE).date()
 
 
-def connect():
-    return sqlite3.connect(current_app.config['USAGE_DATABASE'], timeout=3)
+def connect(*, create=False):
+    path = Path(current_app.config['USAGE_DATABASE']).absolute()
+    mode = 'rwc' if create else 'rw'
+    return sqlite3.connect(f'{path.as_uri()}?mode={mode}', uri=True, timeout=3)
 
 
 def database_path(downloads):
@@ -49,7 +51,7 @@ def database_path(downloads):
 def initialize(app):
     path = Path(app.config['USAGE_DATABASE'])
     path.parent.mkdir(parents=True, exist_ok=True)
-    with app.app_context(), closing(connect()) as db, db:
+    with app.app_context(), closing(connect(create=True)) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS tracking (started TEXT NOT NULL)')
         db.execute('INSERT INTO tracking SELECT ? WHERE NOT EXISTS (SELECT 1 FROM tracking)', (today().isoformat(),))
