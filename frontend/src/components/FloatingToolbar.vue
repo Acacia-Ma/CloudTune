@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
+const canDownload = useDownloadPermission()
 import { ref } from 'vue'
 import { LockOutlined, LogoutOutlined, DownloadOutlined, EllipsisOutlined, UserOutlined, DownOutlined, ArrowUpOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { Button, Tooltip, Popover, Dropdown, Menu, MenuItem } from 'ant-design-vue'
@@ -27,7 +29,7 @@ const emit = defineEmits<{ tasks: []; help: []; theme: []; reset: []; settings: 
       </template>
       <button type="button" class="user-trigger" :aria-expanded="accountOpen" aria-label="用户账号菜单" @keydown.esc="accountOpen = false"><span class="user-avatar" aria-hidden="true">{{ account.username.slice(0, 1).toUpperCase() }}</span><span>{{ account.username }}</span><DownOutlined /></button>
     </Popover>
-    <Tooltip title="下载任务"><Button class="desktop-action task-trigger" type="text" shape="circle" aria-label="下载任务" @click="emit('tasks')"><DownloadOutlined/><svg v-if="progress!=null" class="download-ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" fill="none" pathLength="100" :stroke-dasharray="Math.max(3,progress*100)+' 100'"/></svg><i v-if="taskCount" class="task-badge">{{taskCount}}</i></Button></Tooltip>
+    <Tooltip v-if="canDownload" title="下载任务"><Button class="desktop-action task-trigger" type="text" shape="circle" aria-label="下载任务" @click="emit('tasks')"><DownloadOutlined/><svg v-if="progress!=null" class="download-ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" fill="none" pathLength="100" :stroke-dasharray="Math.max(3,progress*100)+' 100'"/></svg><i v-if="taskCount" class="task-badge">{{taskCount}}</i></Button></Tooltip>
     <Tooltip title="使用帮助"><Button class="desktop-action" type="text" shape="circle" aria-label="使用帮助" @click="emit('help')"><QuestionCircleOutlined /></Button></Tooltip>
     <Tooltip :title="dark ? '切换浅色模式' : '切换深色模式'"><Button type="text" shape="circle" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="emit('theme')"><span class="theme-glyph" aria-hidden="true">{{ dark ? '☀' : '☾' }}</span></Button></Tooltip>
     <Tooltip title="重置页面"><Button class="desktop-action" type="text" shape="circle" aria-label="重置页面" @click="emit('reset')"><ReloadOutlined /></Button></Tooltip>
@@ -36,7 +38,7 @@ const emit = defineEmits<{ tasks: []; help: []; theme: []; reset: []; settings: 
       <button class="mobile-more" type="button" aria-label="更多" aria-haspopup="menu"><EllipsisOutlined /><i v-if="taskCount" class="task-badge">{{taskCount}}</i></button>
       <template #overlay>
         <Menu>
-          <MenuItem key="tasks" @click="emit('tasks')"><DownloadOutlined/> 下载任务 {{taskCount || ""}}</MenuItem>
+          <MenuItem v-if="canDownload" key="tasks" @click="emit('tasks')"><DownloadOutlined/> 下载任务 {{taskCount || ""}}</MenuItem>
           <MenuItem key="settings" @click="emit('settings')"><SettingOutlined /> 偏好设置</MenuItem>
           <MenuItem key="help" @click="emit('help')"><QuestionCircleOutlined /> 使用帮助</MenuItem>
           <MenuItem key="reset" @click="emit('reset')"><ReloadOutlined /> 重置页面</MenuItem>

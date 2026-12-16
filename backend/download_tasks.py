@@ -1,6 +1,7 @@
 """Bounded download queue for the single-worker Docker service."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import secrets
@@ -13,6 +14,13 @@ from threading import Lock, Timer
 from flask import jsonify, send_file
 
 from .music_downloader import MusicDownloader
+
+_log = logging.getLogger("music_api")
+
+
+def _trace(token):
+    return hashlib.sha256(token.encode()).hexdigest()[:12]
+
 
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="audio")
 _lock = Lock()
@@ -60,6 +68,7 @@ def submit(owner, source, quality, fields, resolve, request_key=None):
         if len(_tasks) >= MAX_TASKS:
             return _error("下载队列已满，请稍后重试", 429)
         task = _tasks[token] = Task(owner=owner)
+        _log.info("download trace=%s stage=queued", _trace(token))
         try:
             _pool.submit(_prepare, token, task, source, quality, fields, resolve)
         except RuntimeError:
@@ -82,6 +91,7 @@ def _expire(token, timer=None):
         if not task or task.readers or (timer and timer is not task.timer):
             return
         del _tasks[token]
+        _log.info("download trace=%s stage=expired", _trace(token))
     if task and task.directory:
         task.directory.cleanup()
 
@@ -102,8 +112,9 @@ def _prepare(token, task, source, quality, fields, resolve):
         name = "".join(c for c in info.name if c >= " " and c not in r'<>:"/\|?*')
         task.filename = f"{name} [{quality}]{Path(task.path).suffix}"
         final = "ready"
+        _log.info("download trace=%s stage=ready bytes=%d", _trace(token), Path(task.path).stat().st_size)
     except Exception as exc:
-        logging.getLogger(__name__).warning("音频准备失败 (%s)", type(exc).__name__)
+        _log.warning("download trace=%s stage=failed error=%s", _trace(token), type(exc.__cause__ or exc).__name__)
         if task.directory:
             task.directory.cleanup()
             task.directory = None
@@ -145,6 +156,7 @@ def retrieve(owner, token, action, offset="0"):
         # Legacy file requests are single-use. Resumable reads require an explicit receipt.
         if action != "read":
             del _tasks[token]
+        _log.info("download trace=%s stage=%s offset=%s", _trace(token), action, offset)
         if action == "complete":
             if not task.readers:
                 task.directory.cleanup()

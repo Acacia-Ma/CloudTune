@@ -1,3 +1,4 @@
+import { retryDownload, TemporaryDownloadError } from '../utils/downloadRetry'
 import { readParts, storePart, type Transfer } from '../utils/transferCache'
 import type {
   ApiEnvelope,
@@ -173,26 +174,12 @@ async function receiveFile(response: Response, report?: ReportDownload, transfer
       lastUpdate = Date.now()
     }
   }
-  if (!received || (total && received !== total)) throw new Error('文件接收不完整，请重试')
+  if (!received || (total && received !== total)) throw new TemporaryDownloadError('文件接收不完整，请重试')
   report(bytesProgress('接收文件', received, received))
   return new Blob(parts, { type })
 }
 
 export async function downloadSongWithFilename(id: string | number, quality: string, metaFields?: string[],
-  report?: ReportDownload, transfer?: Transfer): Promise<DownloadSongFile> {
-  try {
-    return await transferFile(id, quality, metaFields, report, transfer)
-  } catch (error) {
-    // Chromium cancels fetch before the old document is discarded on reload.
-    // Leave its checkpoint intact until the document can actually retry.
-    if (!transfer?.requestKey || !(error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))) throw error
-    report?.({ label: '连接中断，正在恢复' })
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    return transferFile(id, quality, metaFields, report, transfer)
-  }
-}
-
-async function transferFile(id: string | number, quality: string, metaFields?: string[],
   report?: ReportDownload, transfer?: Transfer): Promise<DownloadSongFile> {
   const body = new URLSearchParams({ id: String(id), quality })
   if (metaFields) body.set('meta_fields', metaFields.length ? metaFields.join(',') : 'none')
@@ -214,6 +201,11 @@ async function transferFile(id: string | number, quality: string, metaFields?: s
     if (response.status === 401 && response.headers?.get('X-Music-Login') === 'required' && endpoint === '/download') window.location.assign('/access/login')
     if (!response.ok) {
       const envelope = await response.json().catch(() => null)
+      if (envelope?.success !== false && [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(response.status)) {
+        const trace = response.headers?.get('eo-log-uuid')
+        const suffix = trace && /^[a-zA-Z0-9-]{1,80}$/.test(trace) ? '\nEdgeOne 请求编号：' + trace : ''
+        throw new TemporaryDownloadError(`下载失败 (${response.status})` + suffix)
+      }
       throw responseError(envelope, `下载失败 (${response.status})`)
     }
     return response
@@ -224,12 +216,15 @@ async function transferFile(id: string | number, quality: string, metaFields?: s
   let parts: Blob[] = []
   if (!task_id) {
     recordLocalStat('/download')
-    response = await post(body)
-    if (asyncMode && response.status === 202) {
-      task_id = (await response.json()).data.task_id
-      if (!task_id) throw new Error('未获取到下载任务')
-      if (transfer) transfer.token = task_id
-    }
+    response = await retryDownload('创建任务', !!transfer?.requestKey, report, async () => {
+      const result = await post(body)
+      if (asyncMode && result.status === 202) {
+        task_id = (await result.json()).data?.task_id
+        if (!task_id) throw new Error('未获取到下载任务')
+        if (transfer) transfer.token = task_id
+      }
+      return result
+    })
   } else {
     parts = await readParts(task_id)
   }
@@ -243,8 +238,9 @@ async function transferFile(id: string | number, quality: string, metaFields?: s
     const deadline = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() > deadline) throw new Error('下载任务等待超时，请重试')
-      const status = await post(new URLSearchParams({ task_id, action: 'status' }))
-      const { data: { stage, received, total } } = await status.json()
+      const params = new URLSearchParams({ task_id, action: 'status' })
+      const { data: { stage, received, total } } = await retryDownload('查询进度', true, report,
+        async () => (await post(params)).json())
       if (stage === 'ready') break
       if (stage === 'downloading') report?.(bytesProgress('服务器下载音频', received, total))
       else if (stage === 'tagging') report?.({ label: '写入元数据' })
@@ -253,12 +249,29 @@ async function transferFile(id: string | number, quality: string, metaFields?: s
       else throw new Error('下载任务异常，请重试')
       await new Promise(resolve => setTimeout(resolve, 1000))
     }
-    report?.(offset ? bytesProgress('继续接收文件', offset, transfer?.size || 0) : { label: '接收文件' })
-    response = await post(new URLSearchParams(transfer
-      ? { task_id, action: 'read', offset: String(offset) }
-      : { task_id, action: 'file' }))
   }
-  if (!response) throw new Error('未收到音频文件')
+
+  const token = task_id
+  const file = await retryDownload('接收文件', !!(token && transfer), report, async attempt => {
+    if (token) {
+      if (attempt) parts = await readParts(token)
+      const offset = parts.reduce((size, part) => size + part.size, 0)
+      report?.(offset ? bytesProgress('继续接收文件', offset, transfer?.size || 0) : { label: '接收文件' })
+      response = await post(new URLSearchParams(transfer
+        ? { task_id: token, action: 'read', offset: String(offset) }
+        : { task_id: token, action: 'file' }))
+    }
+    if (!response) throw new Error('未收到音频文件')
+    return readAudio(response, report, transfer, parts)
+  })
+  if (task_id && transfer) {
+    // If this receipt is lost, server retention still bounds the file lifetime.
+    void post(new URLSearchParams({ task_id, action: 'complete' })).catch(() => {})
+  }
+  return file
+}
+
+async function readAudio(response: Response, report: ReportDownload | undefined, transfer: Transfer | undefined, parts: Blob[]) {
   const disposition = response.headers?.get('content-disposition') || ''
   const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   const quotedName = disposition.match(/filename="?([^";]+)"?/i)?.[1]
@@ -268,10 +281,6 @@ async function transferFile(id: string | number, quality: string, metaFields?: s
   }
   if (transfer) transfer.filename = filename
   const blob = await receiveFile(response, report, transfer, parts)
-  if (task_id && transfer) {
-    // If this receipt is lost, server retention still bounds the file lifetime.
-    void post(new URLSearchParams({ task_id, action: 'complete' })).catch(() => {})
-  }
   return { blob, filename }
 }
 

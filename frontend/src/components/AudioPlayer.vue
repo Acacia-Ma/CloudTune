@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
 import { usePhone } from '../utils/usePhone'
 import { useBack } from '../utils/mobileBack'
 import MobileSheet from './MobileSheet.vue'
@@ -37,6 +38,7 @@ import { getQualityName, isUnsupportedAv3a } from '../utils/quality'
 
 type LoopMode = 'off' | 'all' | 'one'
 
+const canDownload = useDownloadPermission()
 const props = withDefaults(defineProps<{
   song: SongDetails
   queue?: Track[]
@@ -580,7 +582,7 @@ function onLoadedMetadata(event: Event) {
 function reportPlaybackError(fallback: string, refreshSource = false) {
   const unsupportedFormat = isUnsupportedAv3a(props.song.type, audio.value)
   const message = unsupportedFormat
-    ? '当前浏览器不支持臻音全景声（AV3A）在线播放，可下载该音质，或切换到标准、极高、无损音质播放'
+    ? '当前浏览器不支持臻音全景声（AV3A）在线播放，' + (canDownload ? '可下载该音质，或' : '请') + '切换到标准、极高、无损音质播放'
     : fallback
   playbackError.value = { message: refreshSource && navigator.onLine === false ? '网络已断开，已保留播放进度' : message, unsupportedFormat, refreshSource }
   if (!refreshSource) emit('error', message)

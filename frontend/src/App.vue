@@ -46,6 +46,8 @@ import { clearLocalStats, loadLocalStats } from './utils/localStats'
 import { emptyFilters, filterResults } from './utils/resultFilter'
 import { usePhone } from './utils/usePhone'
 import { downloadSession, type SingleJob } from './utils/downloadSession'
+import { downloadPermission } from './utils/downloadPermission'
+import { TemporaryDownloadError } from './utils/downloadRetry'
 import { discardParts, type Transfer } from './utils/transferCache'
 import { mobileLibrary, metadata, type DownloadRecord } from './utils/mobileLibrary'
 import MobileSheet from './components/MobileSheet.vue'
@@ -57,8 +59,10 @@ const query = ref('')
 const preferences = ref<Preferences>(loadPreferences())
 const quality = ref(preferences.value.quality)
 watch(quality, (value) => { if (preferences.value.quality !== value) updatePreferences({ ...preferences.value, quality: value }) })
-const props = defineProps<{ account?: { username: string; admin: boolean; historyKey?: string } | null }>()
+const props = defineProps<{ account?: { username: string; admin: boolean; canDownload?: boolean; historyKey?: string } | null }>()
 
+const canDownload = !!(props.account?.admin || props.account?.canDownload)
+provide(downloadPermission, canDownload)
 const accountKey = props.account?.historyKey || props.account?.username
 const library=mobileLibrary(accountKey || 'local')
 const {heard,tasks}=library
@@ -398,7 +402,7 @@ async function switchTrack(track: Track, autoplay: boolean, session?: Session, r
     if (!session && active.value) playerRefs.get(active.value.key)?.stopShuffle()
     if (autoplay) activate(target)
     if (target === active.value) playing.value = false
-    target.stageNotice = standard && isPhone.value ? (target.download ? "当前播放标准音质，下载保留"+getQualityName(target.download.level) : "当前播放标准音质") : undefined
+    target.stageNotice = standard && isPhone.value ? (canDownload && target.download ? "当前播放标准音质，下载保留"+getQualityName(target.download.level) : "当前播放标准音质") : undefined
     if (playlist && !session && target.queue.length) rememberEdit(target, "已更换播放队列", true)
     target.song = next
     if (!session && active.value) startQueue(active.value, playlist ?? null, carry)
@@ -1280,7 +1284,7 @@ async function submitWorkbench(value: { mode: WorkMode; query: string; quality: 
       const key = 'direct-' + value.query
       directKey.value = key
       const job = await startSingle(key, { id: value.query, name }, value.quality, false)
-      if (requestId === requestVersion && job.state.kind === 'started') successMessage.value = '已开始下载音乐'
+      if (requestId === requestVersion && job?.state.kind === 'started') successMessage.value = '已开始下载音乐'
       return
     }
     if (submittedMode === 'search') {
@@ -1484,7 +1488,8 @@ async function selectQuality(level: string, resumeAt?: number) {
     }
     if(detail.value && resumeAt===undefined) {
       detail.value.stageNotice=downloadVersion.value
-        ? '播放保留'+getQualityName(current.level)+'，下载使用'+getQualityName(next.level)
+        ? (canDownload ? '播放保留'+getQualityName(current.level)+'，下载使用'+getQualityName(next.level)
+          : '当前浏览器不支持所选音质，继续播放'+getQualityName(current.level))
         : (next.level===level?'已切换至':'当前播放')+(getQualityName(next.level)||'可用音质')
     }
     songQualityRequest.value = { level }
@@ -1658,6 +1663,8 @@ const visibleSingles = computed(() => singles.value.filter(job => taskFilter.val
   taskFilter.value === (job.state.kind === 'pending' ? '下载中' : job.state.kind === 'error' ? '待处理' : '已结束')))
 
 function removeSingle(key: string) {
+  const job = singles.value.find(item => item.key === key)
+  if (job && job.state.kind !== 'pending') discardParts(job.transfer)
   singles.value = singles.value.filter(job => job.key !== key || job.state.kind === 'pending')
   if (downloads.value[key]?.kind !== 'pending') delete downloads.value[key]
 }
@@ -1668,6 +1675,7 @@ function trimSingles() {
 }
 
 async function startSingle(key: string, track: Track, level: string, zip: boolean, details?: SongDetails) {
+  if (!canDownload) return
   const existing = singles.value.find(job => job.key === key)
   if (existing?.state.kind === 'pending') return existing
   if (existing) removeSingle(key)
@@ -1683,9 +1691,9 @@ async function startSingle(key: string, track: Track, level: string, zip: boolea
 }
 
 function retrySingle(key: string) {
+  if (!canDownload) return
   const job = singles.value.find(item => item.key === key)
   if (job?.state.kind !== 'error') return
-  job.transfer = {}
   job.updated = Date.now()
   job.state = { kind: 'pending', progress: { label: '正在重试' } }
   void executeSingle(job)
@@ -1695,6 +1703,7 @@ async function executeSingle(job: SingleJob, details?: SongDetails) {
   const { key, track, quality: level, naming } = job
   clearTimeout(downloadTimers.get(key))
   downloads.value[key] = job.state
+  let resumable = false
   const report: ReportDownload = progress => { job.state.progress = progress }
   try {
     if (details && details.level !== level && !job.transfer.token) {
@@ -1722,13 +1731,16 @@ async function executeSingle(job: SingleJob, details?: SongDetails) {
       downloadTimers.delete(key)
     }, 2500))
   } catch (error) {
+    resumable = error instanceof TemporaryDownloadError
     const reason = getErrorMessage(error)
     const failure = describeFailure(reason)
     job.state = { kind: 'error', title: failure.title, detail: failure.detail || reason }
   } finally {
     downloads.value[key] = job.state
-    discardParts(job.transfer)
-    job.transfer = {}
+    if (!resumable) {
+      discardParts(job.transfer)
+      job.transfer = {}
+    }
     trimSingles()
   }
 }
@@ -1738,6 +1750,7 @@ async function downloadTrack(track: Track) {
 }
 
 async function downloadAll(tracksToDownload: Track[], retry = false) {
+  if (!canDownload) return
   errorMessage.value = ''
   successMessage.value = ''
   if (batchDownloading.value) return
@@ -1869,6 +1882,13 @@ watch(stopAfterTrack, stopping => {
 
 onMounted(() => {
   const run = activeBatch.value
+  if (!canDownload) {
+    for (const job of singles.value) discardParts(job.transfer)
+    singles.value = []
+    if (run) Object.values(run.transfers).forEach(discardParts)
+    activeBatch.value = undefined
+    return
+  }
   for (const job of singles.value) {
     if (job.state.kind === 'pending') void executeSingle(job)
     else if (job.state.kind === 'error') downloads.value[job.key] = job.state
@@ -2163,8 +2183,8 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
             @select-quality="selectQuality"
             @recover="session === active && minimized ? switchTrack(asTrack(session.song), true, session, false, $event) : selectQuality(session.song.level || quality, $event)"
             :quality-request="changingQuality ? null : songQualityRequest"
-            :fallback-level="session.fallback ? session.preferred : undefined"
-            :download-version="downloadVersion || session.download"
+            :fallback-level="canDownload && session.fallback ? session.preferred : undefined"
+            :download-version="canDownload ? downloadVersion || session.download : null"
             :queue="session.queue"
             :queue-source="session.source" :radio-controls="radioControls(session)"
             :backdrop="preferences.backdrop" :focus-lyrics="preferences.focusLyrics"

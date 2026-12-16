@@ -1,3 +1,4 @@
+import { downloadPermission } from '../utils/downloadPermission'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import SongResult from './SongResult.vue'
@@ -14,6 +15,19 @@ const queue = [
 ]
 
 describe('SongResult', () => {
+  it.each([false, true])('keeps only lyric saving without audio access (mobile=%s)', async mobileLayout => {
+    const wrapper = mount(SongResult, {
+      props: { song: plainSong, mobileLayout },
+      global: { provide: { [downloadPermission]: false } },
+    })
+    expect(wrapper.find('.song-download').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/管理员开通|下载音频|下载歌曲|下载音质|ZIP/)
+    await wrapper.get('[aria-label="下载歌词"]').trigger('click')
+    expect(wrapper.emitted('downloadLyrics')).toHaveLength(1)
+    expect(wrapper.emitted('download')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('opens file details on desktop for each track and keeps them folded on mobile', async () => {
     const wrapper = mount(SongResult, { props: { song: plainSong } })
     const details = () => wrapper.get<HTMLDetailsElement>('details.file-specs').element

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Button } from 'ant-design-vue'
 import type { WorkMode } from './SearchWorkbench.vue'
@@ -6,6 +7,7 @@ import type { WorkMode } from './SearchWorkbench.vue'
 type TourPage = 'home' | 'settings' | 'stats'
 type TourStep = { target: string | null; title: string; description: string }
 
+const canDownload = useDownloadPermission()
 const props = withDefaults(defineProps<{
   open?: boolean
   autoStart?: boolean
@@ -45,7 +47,7 @@ const steps = computed<TourStep[]>(() => {
   if (props.page === 'settings') {
     return [
       welcomeStep,
-      { target: '.settings-view', title: '偏好设置', description: '本页管理主题、下载方式、歌词播放器和本地隐私选项。' },
+      { target: '.settings-view', title: '偏好设置', description: (canDownload ? '本页管理主题、下载方式、歌词播放器和本地隐私选项。' : '本页管理主题、播放、歌词和本地隐私选项。') },
       { target: '.settings-view [aria-labelledby="appearance-heading"]', title: '外观', description: '选择浅色或深色主题，也可以调整界面主题色。' },
       { target: '.settings-view [aria-labelledby="lyrics-heading"]', title: '歌词与播放器', description: '调整歌词格式、KTV 渐变色和系统媒体控制。' },
       toolbarStep,
@@ -65,7 +67,7 @@ const steps = computed<TourStep[]>(() => {
 
   const homeSteps: TourStep[] = [
     welcomeStep,
-    { target: '.mode-menu', title: '解析类型', description: '选择解析类型，也可以浏览榜单或直接下载。' },
+    { target: '.mode-menu', title: '解析类型', description: (canDownload ? '选择解析类型，也可以浏览榜单或直接下载。' : '选择解析类型，也可以浏览榜单。') },
   ]
 
   if (props.mode === 'toplist') {
@@ -74,7 +76,7 @@ const steps = computed<TourStep[]>(() => {
           target: props.resultTarget,
           title: props.resultTarget.includes('track-list-card') ? '榜单曲目' : '官方榜单',
           description: props.resultTarget.includes('track-list-card')
-            ? '可在曲目列表中解析单首歌曲或批量下载。'
+            ? (canDownload ? '可在曲目列表中解析单首歌曲或批量下载。' : '可在曲目列表中查看详情或播放歌曲。')
             : '点击榜单卡片查看曲目列表。',
         }
       : { target: '.workbench', title: '官方榜单', description: '榜单加载完成后，点击榜单卡片查看曲目。' })
@@ -84,9 +86,9 @@ const steps = computed<TourStep[]>(() => {
     }
     homeSteps.push({ target: '.query-input', title: '输入内容', description: '智能输入支持歌名、歌手、分享链接和数字 ID。输入数字时可以选择 ID 类型。' })
     if (props.resultTarget) {
-      homeSteps.push({ target: props.resultTarget, title: '查看结果', description: '可在结果列表中查看详情、播放或下载。' })
+      homeSteps.push({ target: props.resultTarget, title: '查看结果', description: (canDownload ? '可在结果列表中查看详情、播放或下载。' : '可在结果列表中查看详情或播放歌曲。') })
     } else {
-      homeSteps.push({ target: '.submit-button', title: '开始解析', description: '提交后可在线试听、下载音乐与歌词，也可以打包 ZIP。' })
+      homeSteps.push({ target: '.submit-button', title: '开始解析', description: (canDownload ? '提交后可在线试听、下载音乐与歌词，也可以打包 ZIP。' : '提交后可在线试听、查看和保存歌词。') })
     }
     if (props.mode === 'single') {
       homeSteps.push({ target: '.example-block', title: '示例歌曲', description: '点击示例歌曲即可一键解析，快速体验完整流程。' })

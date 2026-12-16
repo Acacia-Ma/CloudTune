@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
+const canDownload = useDownloadPermission()
 import { usePhone } from '../utils/usePhone'
 import MobileSheet from './MobileSheet.vue'
 import { inject, ref, nextTick, onBeforeUnmount } from 'vue'
@@ -58,7 +60,7 @@ const phone = usePhone(true)
       <div :class="{shortcuts:phone}">
       <button v-if="queue || preview" @click="emit('play',track)"><PlayCircleOutlined/>{{ String(track.id) === String(current) && playing ? '暂停' : '立即播放' }}</button>
       <button v-if="String(track.id) !== String(current)" @click="emit('next',track)"><StepForwardOutlined/>下一首播放</button>
-      <button v-if="phone && (!queue || actions)" @click="queue ? actions?.download(track) : emit('download',track)"><DownloadOutlined/>{{(queue?actions?.pack():pack)?'下载 ZIP':'下载音频'}}</button>
+      <button v-if="canDownload && phone && (!queue || actions)" @click="queue ? actions?.download(track) : emit('download',track)"><DownloadOutlined/>{{(queue?actions?.pack():pack)?'下载 ZIP':'下载音频'}}</button>
       </div>
       <template v-if="phone && order && order.length > 1">
         <button :aria-expanded="sorting" @click.stop="sorting=!sorting"><ArrowUpOutlined/>调整播放顺序 {{sorting?'−':'+'}}</button>
@@ -69,11 +71,11 @@ const phone = usePhone(true)
       <template v-if="!queue">
         <button :disabled="phone && actions?.inQueue?.(track)" @click="emit('append',track)"><PlusOutlined/>{{phone && actions?.inQueue?.(track)?'已在播放队列':'加入播放队列'}}</button>
         <button @click="emit('detail',track)"><ProfileOutlined/>查看歌曲详情</button>
-        <button v-if="!phone" @click="emit('download',track)"><DownloadOutlined/>{{ pack ? '下载 ZIP' : '下载音频' }}</button>
+        <button v-if="canDownload && !phone" @click="emit('download',track)"><DownloadOutlined/>{{ pack ? '下载 ZIP' : '下载音频' }}</button>
       </template>
       <template v-else-if="actions">
         <button @click="leaveStage();actions.detail(track)"><ProfileOutlined/>查看歌曲详情</button>
-        <button v-if="!phone" @click="actions.download(track)"><DownloadOutlined/>{{ actions.pack() ? '下载 ZIP' : '下载音频' }}</button>
+        <button v-if="canDownload && !phone" @click="actions.download(track)"><DownloadOutlined/>{{ actions.pack() ? '下载 ZIP' : '下载音频' }}</button>
       </template>
       <button v-if="actions" @click="leaveStage();actions.artist(track)"><ProfileOutlined/>查看歌手热门歌曲</button>
       <button v-if="actions && !(phone && actions.noLyrics?.(track))" @click="actions.lyrics(track)"><DownloadOutlined/>下载歌词</button>

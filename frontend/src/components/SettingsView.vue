@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
 import {getQualityName} from '../utils/quality'
 import {localChoice} from '../utils/playerPrefs'
 import MobileSheet from './MobileSheet.vue'
@@ -17,6 +18,7 @@ import { formatTrackFilename } from '../utils/downloads'
 import QualitySelect from './QualitySelect.vue'
 import type { Preferences } from '../types/music'
 
+const canDownload = useDownloadPermission()
 const props = defineProps<{ records?: Partial<Record<'search'|'history'|'heard'|'tasks',string[]>>; localCounts?: {search?:number;history?:number;queue:number}; keepPlayback?: boolean; preferences: Preferences }>()
 const emit = defineEmits<{
   'update:preferences': [value: Preferences]
@@ -75,7 +77,7 @@ const groups = [
   {key:'other',label:'管理与隐私',icon:SettingOutlined},
   {key:'advanced',label:'高级设置',icon:SettingOutlined},
   {key:'about',label:'关于本站',icon:InfoCircleOutlined},
-]
+].filter(group => canDownload || !['download', 'meta'].includes(group.key))
 function visit(key:string) {
   if (key === 'about') return emit('about')
   page.value = key
@@ -200,7 +202,7 @@ useBack(()=>!!page.value,()=>visit(''),40)
       </div>
     </section>
 
-    <section v-if="!phone || page==='download'" class="settings-group" aria-labelledby="download-heading">
+    <section v-if="canDownload && (!phone || page==='download')" class="settings-group" aria-labelledby="download-heading">
       <h3 id="download-heading">下载配置</h3>
       <div class="settings-row">
         <label for="filename-format">文件命名格式</label>
@@ -210,16 +212,10 @@ useBack(()=>!!page.value,()=>visit(''),40)
           <small class="filename-preview" aria-live="polite">示例：<code>{{ filenamePreview }}</code></small>
         </div>
       </div>
-      <div class="settings-row">
-        <label :for="qualityInputId">默认音质</label>
-        <div class="settings-quality">
-          <QualitySelect :input-id="qualityInputId" :value="preferences.quality" @update:value="update({ quality: $event })" />
-        </div>
-      </div>
       <label class="settings-row"><span>单曲 ZIP 打包</span><Switch :checked="preferences.zipPack" aria-label="单曲 ZIP 打包" @change="update({ zipPack: $event as boolean })" /></label>
       <label class="settings-row"><span>批量下载 ZIP 打包</span><Switch :checked="preferences.batchZip" aria-label="批量下载 ZIP 打包" @change="update({ batchZip: $event as boolean })" /></label>
     </section>
-    <section v-if="!phone || page==='meta'" class="settings-group">
+    <section v-if="canDownload && (!phone || page==='meta')" class="settings-group">
       <h3>元数据设置</h3>
       <label class="settings-row"><span>写入元数据</span><Switch :checked="preferences.metadata" aria-label="写入元数据" @change="update({ metadata: $event as boolean })" /></label>
       <div class="settings-row settings-field-row" :class="{ 'fields-disabled': fieldsDisabled }">
@@ -276,13 +272,19 @@ useBack(()=>!!page.value,()=>visit(''),40)
     </section>
     <section v-if="!phone || page==='player'" class="settings-group">
       <h3>播放偏好</h3>
+      <div class="settings-row">
+        <label :for="qualityInputId">默认音质</label>
+        <div class="settings-quality">
+          <QualitySelect :input-id="qualityInputId" :value="preferences.quality" @update:value="update({ quality: $event })" />
+        </div>
+      </div>
       <div class="settings-row"><span>单曲与搜索续播<small>下次开始播放新队列时生效，歌单和专辑保持原顺序</small></span>
         <Select aria-label="续播方式" style="width: 168px" :value="preferences.continuation" :options="[
           { value: 'artist', label: '同歌手热门歌曲' }, { value: 'results', label: '搜索结果顺序' }, { value: 'off', label: '播完当前歌曲停止' }
         ]" @change="update({ continuation: $event as Preferences['continuation'] })" />
       </div>
       <label class="settings-row"><span>自动补充队列<small>仅同歌手续播，剩余 3 首时补充未播放的歌曲</small></span><Switch :checked="preferences.extendRadio" @change="update({ extendRadio: $event as boolean })" /></label>
-      <label class="settings-row"><span>下一首预解析<small>播放结束前 18 秒获取下一首地址，不预下载音频</small></span><Switch :checked="preferences.prefetchNext" @change="update({ prefetchNext: $event as boolean })" /></label>
+      <label class="settings-row"><span>下一首预解析<small>播放结束前 18 秒获取下一首的播放地址</small></span><Switch :checked="preferences.prefetchNext" @change="update({ prefetchNext: $event as boolean })" /></label>
       <div class="settings-row"><span>沉浸播放背景</span>
         <Select aria-label="沉浸播放背景" style="width:168px" :value="preferences.backdrop" :options="[
           { value:'flow', label:'柔和流光' }, { value:'cover', label:'静态封面氛围' }, { value:'theme', label:'跟随界面主题' }, { value:'plain', label:'纯色背景' }
@@ -298,7 +300,7 @@ useBack(()=>!!page.value,()=>visit(''),40)
         <template v-for="([label],key) in localItems" :key="key">
           <small v-if="key==='search'">当前账号 · 仅此设备</small>
           <small v-if="key==='delay'">浏览器共用</small>
-          <div class="local-row">
+          <div v-if="key!=='tasks' || canDownload" class="local-row">
             <span>{{label}} <b v-if="key!=='player'">{{localCount(key)}}</b></span>
             <button v-if="recordsFor(key)?.length" @click="viewing=key">查看</button>
             <button v-if="localCount(key)!==0" class="clear" @click="pendingClear=key">{{key==='player'?'重置':'清除'}}</button>

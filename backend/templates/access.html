@@ -101,16 +101,19 @@
   <span class="member-mail">{{masked(item.email)}}</span>
   <span class="member-role {{ 'is-admin' if item.admin }}">{{ '管理员' if item.admin else '普通用户' }}</span>
   <div class="member-state"><span class="account-status {% if item.state!='正常' %}pending{% endif %}">{{item.state}}</span>
+  {% if not item.invited %}<small>歌曲下载{{ '已开通' if item.admin or item.can_download else '未开通' }}</small>{% endif %}
   {% if item.invited and item.invite_until>now %}<small title="有效至 {{item.deadline}}（北京时间）">剩余约 {{ ((item.invite_until-now+3599)//3600) ~ ' 小时' if item.invite_until-now>=3600 else ((item.invite_until-now+59)//60) ~ ' 分钟' }}</small>{% endif %}</div>
 {% if not item.admin %}
 <details class="manage-menu" name="manage-user"><summary aria-label="管理 {{item.username}}" title="管理 {{item.username}}">•••</summary><div>
-{% set actions = ([('resend','重新发送邀请')] if features.invite else []) + [('revoke','撤销邀请')] if item.invited else [('reset','重置密码'),('delete','删除用户')] %}
+{% set actions = ([('resend','重新发送邀请')] if features.invite else []) + [('revoke','撤销邀请')] if item.invited else [('revoke_download','关闭歌曲下载') if item.can_download else ('grant_download','开通歌曲下载'),('reset','重置密码'),('delete','删除用户')] %}
 {% for op,label in actions %}
 <a href="{{url_for('access.center',tab='users',op=op,id=item.id)}}" data-manage="{{op}}" data-id="{{item.id}}" data-version="{{item.version}}" data-user="{{item.username}}">{{label}}</a>
 {% endfor %}</div></details>{% else %}<small class="member-locked">—</small>{% endif %}</div>{% endfor %}
 {% set chosen = users|selectattr('id','equalto',request.args.get('id')|int)|rejectattr('admin')|first %}
 {% set op = request.args.get('op') %}
 {% set operations = {
+  'grant_download':['开通歌曲下载','允许该用户下载单曲、批量音频和 ZIP。刷新工作台后可见下载入口。','确认开通'],
+  'revoke_download':['关闭歌曲下载','立即禁止新的下载请求和续传，已开始传输的文件可能继续接收。','确认关闭'],
   'reset':['重置密码','旧密码和已有会话会立即失效。','生成临时密码'],
   'delete':['删除用户','删除后，此账号将立即失去访问权限。','确认删除'],
   'resend':['重新发送邀请','原验证码将失效，邀请有效期重新计算为 24 小时。','确认重新发送'],

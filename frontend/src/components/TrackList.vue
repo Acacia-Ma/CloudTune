@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
+const canDownload = useDownloadPermission()
 import { emptyFilters, filterResults, byArtist, categories } from '../utils/resultFilter'
 import { formatTime } from '../utils/formatTime'
 import { useBack } from '../utils/mobileBack'
@@ -188,7 +190,7 @@ function chooseRow(event:MouseEvent,index:number) {
       <Button v-if="(collection || phone && !compactSearch) && tracks.length && !selecting" type="primary" class="all-songs" @click="emit('playAll')"><CaretRightOutlined/> 播放全部</Button>
       <Button v-if="collection && !phone && tracks.length && !selecting" @click="emit('appendAll',visible)">加入队列</Button>
       <Button
-        v-if="visible.length && !selecting"
+        v-if="canDownload && visible.length && !selecting"
         class="batch-download-button"
         :loading="batchDownloading"
         :disabled="batchDownloading"
@@ -264,7 +266,7 @@ function chooseRow(event:MouseEvent,index:number) {
             <QueueActions v-else-if="!selecting" :track="item" :position="positions.get(String(item.id))"
               :current="String(item.id)===String(currentId)" @locate="emit('locate',String(item.id))"  @edit="emit('enqueue', $event)" />
             <Button
-              v-if="phone ? !previewQuality && !selecting : !previewQuality || !selecting"
+              v-if="canDownload && (phone ? !previewQuality && !selecting : !previewQuality || !selecting)"
               type="link"
               :loading="downloadingId === item.id || downloadStates?.['row-' + item.id]?.kind === 'pending'"
               :aria-label="`${zipPack ? '下载 ZIP' : '下载音频'}：${item.name}`"

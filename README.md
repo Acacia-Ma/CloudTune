@@ -70,7 +70,7 @@ CloudTune · 云音是一款自托管音乐平台，以 [Suxiaoqinx/Netease_url]
 | 文件管理 | [文件命名预览](./docs/screenshots/download-settings.jpg)，可选写入歌名、歌手、专辑、封面、歌词和日期等元数据 |
 | 歌词导出 | 有时间轴时可选 LRC 或 SRT，纯文本歌词导出为 TXT |
 
-Docker 版的单曲和批量音频下载均由服务器中转。关闭元数据只会跳过标签写入。网页通过 `POST /download` 提交 `format=task`，再用返回的 `task_id` 和 `action=status` 查询进度，准备好后用 `action=read` 和字节偏移 `offset` 续传，浏览器收齐后以 `action=complete` 通知服务器清理文件。未确认的成品在准备完成或最后一次传输结束后保留 10 分钟。失败可点击重试重新创建任务。单曲 ZIP 默认关闭，已保存的设置优先。
+Docker 版的单曲和批量音频下载均由服务器中转。关闭元数据只会跳过标签写入。网页通过 `POST /download` 提交 `format=task`，再用返回的 `task_id` 和 `action=status` 查询进度，准备好后用 `action=read` 和字节偏移 `offset` 续传，浏览器收齐后以 `action=complete` 通知服务器清理文件。未确认的成品在准备完成或最后一次传输结束后保留 10 分钟。临时网络错误会自动重试，单曲可手动继续有效任务。单曲 ZIP 默认关闭，已保存的设置优先。
 
 刷新恢复限同一账号、同一标签页。任务标识保存在 sessionStorage，已接收的音频临时分块保存在 IndexedDB，正常结束时移除，遗留超过一天的分块会在下次打开缓存时清理。存储受限时可能需要从头接收文件或重新提交。关闭标签页后不会在后台自动保存。逐首下载会跳过已发起保存的歌曲，批量 ZIP 会从缓存重建尚未保存的压缩包。
 
@@ -91,7 +91,7 @@ Docker 版的单曲和批量音频下载均由服务器中转。关闭元数据�
 - **工作台**使用邮箱和密码登录，右上角只展示昵称和角色。公开注册始终关闭。管理员可添加和删除用户、重置普通用户密码。临时密码有效期 30 分钟，仅可登录一次。
 - **个人资料与账号安全**支持修改昵称、更换登录邮箱及修改密码。可选的 [SMTP 邮件服务](./DEPLOY.md#邮件服务) 提供邮箱验证、邀请、密码找回和改密通知。
 - **设置中心**提供[近 7 天的接口调用趋势](./docs/screenshots/dashboard.jpg)、[用户管理](./docs/screenshots/email-users.jpg)和[可筛选的操作记录](./docs/screenshots/audit.jpg)。每日统计按 UTC+8 汇总，账号和每日统计保存在 SQLite 中。
-- **音乐 API** 匿名访客可使用 `/song`、`/Song_V1` 获取标准或极高音质、歌曲信息和歌词，也可通过 `/playlist`、`/Playlist` 获取歌单。搜索、专辑、歌手、榜单、更高音质和下载都需要登录。下载任务仅创建账号可查询、续传和领取，管理员也不能领取他人的文件。
+- **音乐 API** 匿名访客可使用 `/song`、`/Song_V1` 获取标准或极高音质、歌曲信息和歌词，也可通过 `/playlist`、`/Playlist` 获取歌单。搜索、专辑、歌手、榜单、更高音质需要登录。歌曲下载默认仅管理员可用，新旧普通账号均需在「用户管理」中通过账号旁的「•••」开通歌曲下载，也可随时关闭。刷新工作台可更新按钮，服务端每次请求均校验权限。下载任务仅创建账号可查询、续传和领取，管理员也不能领取他人的文件。
 
 [邮箱登录](./docs/screenshots/email-login.jpg) · [账号菜单](./docs/screenshots/email-menu.jpg) · [个人资料](./docs/screenshots/email-profile.jpg) · [账号安全](./docs/screenshots/email-account.jpg) · [找回密码](./docs/screenshots/email-recover.jpg) · [邮件服务](./docs/screenshots/mail-settings.jpg) · [手机端邮件服务](./docs/screenshots/mail-settings-mobile.jpg)
 

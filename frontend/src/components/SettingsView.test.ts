@@ -1,10 +1,36 @@
+import { downloadPermission } from '../utils/downloadPermission'
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import SettingsView from './SettingsView.vue'
 import { chooseQuality } from '../test/select'
 import { DEFAULT_PREFERENCES } from '../utils/preferences'
 
 describe('SettingsView', () => {
+  it.each([false, true])('hides download preferences and history without access (phone=%s)', async phone => {
+    const matchMedia = window.matchMedia
+    window.matchMedia = query => ({ ...matchMedia(query), matches: phone && query.includes('max-width: 800px') })
+    vi.stubGlobal('scrollTo', vi.fn())
+    try {
+      const wrapper = mount(SettingsView, {
+        props: { preferences: { ...DEFAULT_PREFERENCES } },
+        global: { provide: { [downloadPermission]: false } },
+      })
+      expect(wrapper.text()).not.toMatch(/下载|元数据|ZIP|文件命名/)
+      if (phone) {
+        const visit = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!.trigger('click')
+        await visit('本机数据')
+        expect(wrapper.text()).not.toContain('下载记录')
+        await visit('偏好设置')
+        await visit('播放偏好')
+      }
+      expect(wrapper.find('.settings-quality').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = matchMedia
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('shows the saved default quality and emits an update after selection', async () => {
     const wrapper = mount(SettingsView, {
       props: { preferences: { ...DEFAULT_PREFERENCES, quality: 'vivid' } },

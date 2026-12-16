@@ -138,6 +138,33 @@ def test_member_permissions_and_admin_boundary(accounts, monkeypatch):
         assert admin.get(path).status_code == 200
 
 
+def set_download(admin, member, enabled=True):
+    with member.session_transaction() as session:
+        uid, version = session['account_id'], session['version']
+    action = 'grant_download' if enabled else 'revoke_download'
+    page = '/access/?tab=users'
+    assert f'data-manage="{action}"' in admin.get(page).get_data(as_text=True)
+    assert admin.post('/access/users', data=dict(action=action, id=uid, username='listener',
+        version=version, csrf=csrf(admin, page))).status_code == 303
+    assert member.get('/access/state').json['account']['canDownload'] is enabled
+
+
+def test_download_permission(accounts):
+    admin, member = accounts
+    assert admin.get('/access/state').json['account']['canDownload']
+    assert not member.get('/access/state').json['account']['canDownload']
+    assert member.post('/access/users', data=dict(action='grant_download',
+        csrf=member.get('/access/state').json['account']['csrf'])).status_code == 403
+    for path in ('/download', '/Download'):
+        assert member.get(path + '?id=7').status_code == 403
+        assert member.post(path, json=dict(id=7, format='json')).status_code == 403
+        assert member.post(path, data=dict(id=7, format='task')).status_code == 403
+    set_download(admin, member)
+    set_download(admin, member, False)
+    audit = admin.get('/access/?tab=audit&kind=user').get_data(as_text=True)
+    assert '开通歌曲下载' in audit and '关闭歌曲下载' in audit
+
+
 def test_task_owner_isolation_and_relogin(app, accounts, monkeypatch):
     admin, member = accounts
     visitor = app.test_client()
@@ -148,6 +175,7 @@ def test_task_owner_isolation_and_relogin(app, accounts, monkeypatch):
         return SimpleNamespace(success=True, file_path=str(path), music_info=SimpleNamespace(name='Owned'))
 
     monkeypatch.setattr(MusicDownloader, 'download_music_file', download)
+    set_download(admin, member)
     payload = dict(id=7, format='task', request_key='a' * 64)
     tokens = [client.post('/Download', data=payload).json['data']['task_id'] for client in accounts]
     assert tokens[0] != tokens[1]
@@ -181,9 +209,14 @@ def test_recreated_account_cannot_inherit_download(app, accounts, monkeypatch):
         return SimpleNamespace(success=True, file_path=str(path), music_info=SimpleNamespace(name='Private'))
 
     monkeypatch.setattr(MusicDownloader, 'download_music_file', download)
+    set_download(admin, member)
     token = member.post('/download', data=dict(id=7, format='task')).json['data']['task_id']
     try:
         assert finished(member, token).status_code == 200
+        set_download(admin, member, False)
+        for action in ('status', 'read', 'file', 'complete'):
+            assert member.post('/download', data=dict(task_id=token, action=action)).status_code == 403
+        set_download(admin, member)
         with member.session_transaction() as session:
             uid, version = session['account_id'], session['version']
         assert admin.post('/access/users', data=dict(action='delete', id=uid, username='listener',
@@ -196,6 +229,8 @@ def test_recreated_account_cannot_inherit_download(app, accounts, monkeypatch):
             assert session['account_id'] == uid
         read = dict(task_id=token, action='read')
         check_login(member.post('/download', data=read))
+        assert replacement.post('/download', data=read).status_code == 403
+        set_download(admin, replacement)
         assert replacement.post('/download', data=read).status_code == 410
     finally:
         _expire(token)

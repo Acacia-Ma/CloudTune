@@ -28,7 +28,24 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-theme')
 })
 
+const downloadProps = { account: { username: 'local', admin: false, canDownload: true } }
+
 describe('App music workflow', () => {
+  it('hides audio downloads while keeping search available for an ungranted member', async () => {
+    vi.mocked(searchMusic).mockResolvedValueOnce([{ id: 9, name: 'Song Nine' }])
+    const wrapper = mount(App, { props: { account: { username: 'listener', admin: false } } })
+    expect(wrapper.find('[data-mode="download"]').exists()).toBe(false)
+    expect(wrapper.find('.task-trigger').exists()).toBe(false)
+    await wrapper.get('[data-mode="search"]').trigger('click')
+    await wrapper.get('input[aria-label="搜索或解析内容"]').setValue('Song Nine')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Song Nine')
+    expect(wrapper.find('.batch-download-button').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="下载音频：Song Nine"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps single-song ZIP off by default', () => {
     expect(DEFAULT_PREFERENCES.zipPack).toBe(false)
   })
@@ -293,7 +310,7 @@ describe('App music workflow', () => {
     const track = { id: 12, name: '程艾影' }
     vi.mocked(searchMusic).mockResolvedValue([track])
     vi.mocked(downloadSongWithFilename).mockRejectedValue(new Error('连接超时'))
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('.query-input input').setValue(track.name)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -318,7 +335,7 @@ describe('App music workflow', () => {
     vi.stubGlobal('fetch', vi.fn())
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     try {
       await wrapper.get('.query-input input').setValue(track.name)
       await wrapper.get('form').trigger('submit')
@@ -350,7 +367,7 @@ describe('App music workflow', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       files.push(this.download)
     })
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('.query-input input').setValue(track.name)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -395,7 +412,7 @@ describe('App music workflow', () => {
       blob: new Blob(['audio'], { type: 'audio/mpeg' }),
       filename: 'Song.mp3',
     })
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
 
     await wrapper.get('[data-mode="download"]').trigger('click')
     await wrapper.get('input[aria-label="搜索或解析内容"]').setValue('https://music.163.com/song?id=42')
@@ -465,7 +482,7 @@ describe('App music workflow', () => {
     ['album', parseCollection],
     ['artist', getArtist],
   ] as const)('%s mode directs a song title to search without calling its API', async (mode, request) => {
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     const body = new DOMWrapper(document.body)
 
     await wrapper.get(`[data-mode="${mode}"]`).trigger('click')
@@ -602,7 +619,7 @@ describe('App music workflow', () => {
     ])
     vi.mocked(downloadSongWithFilename).mockResolvedValue({ blob: new Blob(['audio'], { type: 'audio/mpeg' }), filename: 'song.mp3' })
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const wrapper = mount(App, { attachTo: document.body })
+    const wrapper = mount(App, { props: downloadProps, attachTo: document.body })
 
     await wrapper.get('[data-mode="search"]').trigger('click')
     await chooseQuality(wrapper.get('.quality-field'), 'Hi-Res')
@@ -683,7 +700,7 @@ describe('App music workflow', () => {
     const canPlayType = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('')
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
-    const wrapper = mount(App, { attachTo: document.body })
+    const wrapper = mount(App, { props: downloadProps, attachTo: document.body })
     await wrapper.get('.query-input input').setValue('9')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -713,7 +730,7 @@ describe('App music workflow', () => {
     vi.mocked(getSongSource).mockResolvedValueOnce({ level: null, url: null, size_formatted: '0 B' })
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
-    const wrapper = mount(App, { attachTo: document.body })
+    const wrapper = mount(App, { props: downloadProps, attachTo: document.body })
     await chooseQuality(wrapper.get('.quality-field'), 'Hi-Res')
     await wrapper.get('.query-input input').setValue('9')
     await wrapper.get('form').trigger('submit')
@@ -770,7 +787,7 @@ describe('App music workflow', () => {
       report!({ label: '服务器下载音频', percent: 38 })
       return new Promise(() => {})
     })
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('.query-input input').setValue(track.name)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -783,7 +800,7 @@ describe('App music workflow', () => {
     wrapper.unmount()
 
     vi.mocked(downloadSongWithFilename).mockRejectedValueOnce(new Error('下载任务已过期，请重试'))
-    const restored = mount(App)
+    const restored = mount(App, { props: downloadProps })
     await flushPromises()
     expect(vi.mocked(downloadSongWithFilename).mock.calls.at(-1)?.[4]?.token).toBe('pending-test')
     await restored.get('.task-trigger').trigger('click')
@@ -803,7 +820,7 @@ describe('App music workflow', () => {
         report!({ label: '服务器下载音频', percent: 60 })
         return new Promise(() => {})
       })
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('[data-mode="playlist"]').trigger('click')
     await wrapper.get('.query-input input').setValue('42')
     await wrapper.get('form').trigger('submit')
@@ -813,7 +830,7 @@ describe('App music workflow', () => {
     await flushPromises()
     wrapper.unmount()
     vi.mocked(downloadSongWithFilename).mockResolvedValueOnce({ blob: new Blob(['two']), filename: 'two.mp3' })
-    const restored = mount(App)
+    const restored = mount(App, { props: downloadProps })
     await flushPromises()
     expect(vi.mocked(downloadSongWithFilename).mock.calls.map(call => call[0])).toEqual([7,8,8])
     expect(vi.mocked(downloadSongWithFilename).mock.calls.at(-1)?.[4]?.token).toBe('second')
@@ -832,7 +849,7 @@ describe('App music workflow', () => {
     vi.mocked(downloadSongWithFilename).mockResolvedValueOnce({ blob: new Blob(['audio']), filename: 'Blue Bird.mp3' })
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('[data-mode="playlist"]').trigger('click')
     await wrapper.find('input[aria-label="搜索或解析内容"]').setValue('42')
     await wrapper.find('form').trigger('submit')
@@ -853,7 +870,7 @@ describe('App music workflow', () => {
     let complete!: (response: {blob: Blob; filename: string}) => void
     vi.mocked(downloadSongWithFilename).mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const wrapper = mount(App)
+    const wrapper = mount(App, { props: downloadProps })
     await wrapper.get('[data-mode="playlist"]').trigger('click')
     await wrapper.get('.query-input input').setValue('42')
     await wrapper.get('form').trigger('submit')
@@ -875,7 +892,7 @@ describe('App music workflow', () => {
 
   it('opens settings from the toolbar and saves a selected filename format', async () => {
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    const wrapper = mount(App, { attachTo: document.body })
+    const wrapper = mount(App, { props: downloadProps, attachTo: document.body })
     await wrapper.get('[aria-label="偏好设置"]').trigger('click')
     const filename = wrapper.get('[aria-label="文件命名格式"]')
     await filename.get('.ant-select-selector').trigger('mousedown', { button: 0 })

@@ -12,7 +12,7 @@ import {
   searchMusic,
 } from './music'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('music API client', () => {
   it('keeps the request identifier for JSON and file download errors', async () => {
@@ -149,6 +149,47 @@ describe('music API client', () => {
     expect(report).toHaveBeenCalledWith({ label: '写入元数据' })
     expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }))
     expect(fetchMock.mock.calls.at(-1)?.[1].body).toBe('task_id=abc&action=file')
+  })
+
+  it('replays only the interrupted operation with the original key, task and offset', async () => {
+    vi.useFakeTimers()
+    const timeout = () => new Response('gateway timeout', { status: 522 })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(timeout())
+      .mockResolvedValueOnce(Response.json({ data: { task_id: 'abc' } }, { status: 202 }))
+      .mockResolvedValueOnce(timeout())
+      .mockResolvedValueOnce(Response.json({ data: { stage: 'ready' } }))
+      .mockResolvedValueOnce(timeout())
+      .mockResolvedValueOnce(new Response('audio'))
+      .mockResolvedValueOnce(Response.json({ success: true }))
+    vi.stubGlobal('fetch', fetchMock)
+    const report = vi.fn()
+    const result = downloadSongWithFilename(7, 'sky', [], report, {})
+    await vi.runAllTimersAsync()
+    expect((await result).blob.size).toBe(5)
+    const bodies = fetchMock.mock.calls.map(call => call[1].body)
+    expect(bodies[0]).toContain('request_key=')
+    expect(bodies).toEqual([bodies[0], bodies[0], 'task_id=abc&action=status', 'task_id=abc&action=status',
+      'task_id=abc&action=read&offset=0', 'task_id=abc&action=read&offset=0', 'task_id=abc&action=complete'])
+    expect(report).toHaveBeenCalledWith({ label: expect.stringContaining('查询进度遇到 522') })
+  })
+
+  it('limits edge retries and retains the edge request identifier', async () => {
+    vi.useFakeTimers()
+    const mock = vi.fn(async () => new Response('', { status: 522, headers: { 'eo-log-uuid': '12345' } }))
+    vi.stubGlobal('fetch', mock)
+    const result = downloadSongWithFilename(7, 'sky', [], vi.fn(), { token: 'abc' })
+    const check = expect(result).rejects.toThrow(/查询进度失败.*4 次\n下载失败 \(522\)\nEdgeOne 请求编号：12345/)
+    await vi.runAllTimersAsync()
+    await check
+    expect(mock).toHaveBeenCalledTimes(5)
+  })
+
+  it.each([401, 410, 502])('does not replay terminal task responses (%i)', async status => {
+    const mock = vi.fn().mockResolvedValue(Response.json({ success: false, message: '任务异常' }, { status }))
+    vi.stubGlobal('fetch', mock)
+    await expect(downloadSongWithFilename(7, 'sky', [], vi.fn(), { token: 'abc' })).rejects.toThrow('任务异常')
+    expect(mock).toHaveBeenCalledTimes(1)
   })
 
   it('rejects incomplete files so the user can retry', async () => {

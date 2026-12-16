@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
+const canDownload = useDownloadPermission()
 import MobileSheet from './MobileSheet.vue'
 import { usePhone } from '../utils/usePhone'
 import { computed, ref, useId, watch, nextTick } from 'vue'
@@ -40,8 +42,8 @@ const modes: Array<{ value: WorkMode; label: string }> = [
   { value: 'artist', label: '歌手' },
   { value: 'toplist', label: '榜单' },
   { value: 'search', label: '搜索' },
-  { value: 'download', label: '下载' },
 ]
+if (canDownload) modes.push({ value: 'download', label: '下载' })
 const metadata: Record<WorkMode, { title: string; hint: string; placeholder: string; button: string }> = {
   single: { title: '输入歌曲 URL 或 ID', hint: '支持单曲分享链接或直接输入数字ID', placeholder: '在此输入网易云音乐单曲链接或ID', button: '开始解析' },
   playlist: { title: '输入歌单 ID 或链接', hint: '支持歌单分享链接或直接输入数字ID', placeholder: '在此输入网易云音乐歌单链接或ID', button: '开始解析' },

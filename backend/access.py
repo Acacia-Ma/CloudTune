@@ -126,6 +126,8 @@ def configure_access(app):
     with app.app_context(), closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, admin INTEGER NOT NULL)')
+        if 'can_download' not in {r[1] for r in db.execute('PRAGMA table_info(accounts)')}:
+            db.execute('ALTER TABLE accounts ADD COLUMN can_download INTEGER NOT NULL DEFAULT 0')
         if 'version' not in {r[1] for r in db.execute('PRAGMA table_info(accounts)')}:
             db.execute('ALTER TABLE accounts ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
         if 'temporary_until' not in {r[1] for r in db.execute('PRAGMA table_info(accounts)')}:
@@ -178,11 +180,15 @@ def current_user():
         with closing(connect()) as db:
             db.row_factory = sqlite3.Row
             g.account = db.execute(
-                'SELECT a.id,a.username,a.admin,a.temporary_until,a.history_key,a.email,a.verified FROM accounts a JOIN web_sessions s ON s.account_id=a.id '
+                'SELECT a.id,a.username,a.admin,a.can_download,a.temporary_until,a.history_key,a.email,a.verified FROM accounts a JOIN web_sessions s ON s.account_id=a.id '
                 'WHERE a.id=? AND a.version=? AND s.fingerprint=? AND s.expires>?',
                 (session.get('account_id'), session.get('version'), session_fingerprint(), int(time.time()))
             ).fetchone()
     return g.account
+
+
+def can_download(user):
+    return bool(user['admin'] or user['can_download'])
 
 
 def deny(message, status):
@@ -228,6 +234,8 @@ def guard_access():
     user = g.get('account')
     if not user:
         return login_required()
+    if request.endpoint == 'download_music_api' and not can_download(user):
+        return deny('未开通歌曲下载权限，请联系管理员', 403)
     if request.endpoint in ADMIN_APIS and not user['admin']:
         return deny('需要管理员权限', 403)
     source = request.headers.get('Origin')
@@ -515,7 +523,7 @@ def access_state():
     account = None
     if user:
         account = dict(csrf=csrf_token(), username=user['username'], admin=bool(user['admin']),
-                       historyKey=user['history_key'])
+                       canDownload=can_download(user), historyKey=user['history_key'])
     return jsonify(login_required=not user or bool(user['temporary_until'] or not user['email']), account=account)
 
 
@@ -538,7 +546,7 @@ def center():
         return render_template('access.html', tab=tab, user=current_user(), csrf=csrf_token(),
                                options=options, has_secret=bool(token), revision=revision,
                                presets=smtp.PRESETS, switches=smtp.FEATURES, last_test=last_test)
-    groups = {'mail': ('测试邮件', '保存邮件设置'), 'user': ('添加用户', '删除用户', '重置密码', '邀请用户', '重新发送邀请', '撤销邀请'), 'domain': ('添加来源', '移除来源')}
+    groups = {'mail': ('测试邮件', '保存邮件设置'), 'user': ('添加用户', '删除用户', '重置密码', '邀请用户', '重新发送邀请', '撤销邀请', '开通歌曲下载', '关闭歌曲下载'), 'domain': ('添加来源', '移除来源')}
     kind = request.args.get('kind', '')
     kind = kind if kind in groups else ''
     query = request.args.get('q', '').strip()[:256]
@@ -549,7 +557,7 @@ def center():
             if tab == 'users':
                 now = int(time.time())
                 users = db.execute(
-                    "SELECT id,username,admin,version,email,verified,invited,invite_until, "
+                    "SELECT id,username,admin,can_download,version,email,verified,invited,invite_until, "
                     "datetime(invite_until,'unixepoch','+8 hours') AS deadline, "
                     "CASE WHEN invited=1 AND invite_until<=? THEN '邀请已过期' WHEN invited=1 THEN '等待接受邀请' WHEN temporary_until=0 THEN '正常' "
                     "WHEN temporary_until>? THEN '等待首次改密' "
@@ -735,6 +743,19 @@ def manage_users():
                                        expiry=datetime.fromtimestamp(expires, ZONE).strftime('%Y-%m-%d %H:%M:%S'))
             record_admin_event(db, actor, '重置密码', target if USERNAME_PATTERN.fullmatch(target or '') else '—', '账号已变更或受保护')
             flash('账号已变更或受保护，请刷新后重试。', 'error')
+        elif action in ('grant_download', 'revoke_download'):
+            enabled = int(action == 'grant_download')
+            target = request.form.get('username', '')
+            label = '开通歌曲下载' if enabled else '关闭歌曲下载'
+            updated = db.execute(
+                'UPDATE accounts SET can_download=? WHERE id=? AND username=? AND version=? '
+                'AND admin=0 AND invited=0 AND can_download<>?',
+                (enabled, request.form.get('id'), target, request.form.get('version'), enabled))
+            if updated.rowcount:
+                record_admin_event(db, actor, label, target, '成功')
+                flash(f'{target} 的歌曲下载权限已{"开通" if enabled else "关闭"}。', 'success')
+            else:
+                flash('账号或权限已变更，请刷新后重试。', 'error')
         elif action == 'delete':
             deleted = db.execute('DELETE FROM accounts WHERE id=? AND username=? AND version=? AND admin=0 AND invited=0',
                                  (request.form.get('id'), request.form.get('username'), request.form.get('version')))

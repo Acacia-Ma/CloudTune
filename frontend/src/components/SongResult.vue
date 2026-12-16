@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDownloadPermission } from '../utils/downloadPermission'
+const canDownload = useDownloadPermission()
 import MobileSheet from './MobileSheet.vue'
 import { DownloadOutlined as SaveIcon } from '@ant-design/icons-vue'
 import type { QueueEdit } from '../utils/playQueue'
@@ -151,7 +153,7 @@ const qualityNotice = computed(() => {
   }
   return ''
 })
-const showDownloadSpecs = computed(() => Boolean(props.downloadVersion || (props.song.url && audioPlayer.value?.unsupportedFormat)))
+const showDownloadSpecs = computed(() => canDownload && Boolean(props.downloadVersion || (props.song.url && audioPlayer.value?.unsupportedFormat)))
 const downloadSize = computed(() => {
   const size = downloadSong.value.size || ''
   return Number.parseFloat(size) > 0 ? '约 ' + size.replace(/(\d)(?=[a-z])/i, '$1 ') : '未知'
@@ -262,7 +264,7 @@ function onLyricSeek(seconds: number) {
                   :value="(changingQuality ? selectedQuality : fallbackLevel || downloadSong.level) || selectedQuality || 'standard'"
                   :loading="changingQuality" @update:value="emit('selectQuality', $event)" />
               </div>
-              <div v-if="mobileLayout" class="downloads">
+              <div v-if="mobileLayout && canDownload" class="downloads">
                 <Button type="primary" class="song-download" :loading="downloading" :aria-expanded="downloadOpen" @click="downloadOpen=true"><SaveIcon/> 下载</Button>
                 <MobileSheet v-if="downloadOpen" title="下载歌曲" @close="downloadOpen=false">
                   <div class="save-summary">
@@ -274,7 +276,7 @@ function onLyricSeek(seconds: number) {
                   <button :disabled="!lyricFile.content" @click="downloadOpen=false;emit('downloadLyrics',song)">{{ lyricFile.content ? '下载歌词 · '+lyricFile.extension.slice(1).toUpperCase() : '暂无歌词' }}</button>
                 </MobileSheet>
               </div>
-              <Button v-else
+              <Button v-else-if="canDownload"
                 type="primary"
                 class="song-download"
                 :loading="downloading || audioState?.kind === 'pending'"
@@ -283,7 +285,7 @@ function onLyricSeek(seconds: number) {
               >
                 {{ audioState?.kind === 'started' ? '✓ 已开始下载' : zipPack ? '下载 ZIP' : '下载音频' }}
               </Button>
-              <Button v-if="!mobileLayout" class="lyric-download" aria-label="下载歌词" :disabled="!lyricFile.content" @click="emit('downloadLyrics', song)">{{ lyricState?.kind === 'started' ? '✓ 已开始下载' : lyricFile.content ? '下载歌词' : '暂无歌词可下载' }}<span v-if="lyricFile.content && lyricState?.kind !== 'started'">（{{ lyricFile.extension.slice(1).toUpperCase() }}）</span></Button>
+              <Button v-if="!mobileLayout || !canDownload" class="lyric-download" aria-label="下载歌词" :disabled="!lyricFile.content" @click="emit('downloadLyrics', song)">{{ lyricState?.kind === 'started' ? '✓ 已开始下载' : lyricFile.content ? '下载歌词' : '暂无歌词可下载' }}<span v-if="lyricFile.content && lyricState?.kind !== 'started'">（{{ lyricFile.extension.slice(1).toUpperCase() }}）</span></Button>
             </div>
             <Alert v-if="qualityNotice" class="quality-notice" type="warning" show-icon role="status"
               :message="qualityNotice">
