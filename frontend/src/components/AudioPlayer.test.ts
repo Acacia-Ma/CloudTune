@@ -33,6 +33,21 @@ afterAll(() => Object.defineProperty(HTMLMediaElement.prototype, 'pause', {
 }))
 
 describe('AudioPlayer', () => {
+  it('exchanges records for tracks sharing a cover but keeps the record on a source refresh', async () => {
+    const track = (id: number, url: string) => ({ ...song(id, url), pic: '/album.jpg' })
+    const wrapper = mount(AudioPlayer, { props: { song: track(1, '/one'), queue } })
+    try {
+      const sleeve = wrapper.get('.detail-sleeve').element
+      const record = wrapper.get('.record-stage .record').element
+      await wrapper.setProps({ song: track(1, '/renewed') })
+      expect(wrapper.get('.detail-sleeve').element).toBe(sleeve)
+      expect(wrapper.get('.record-stage .record').element).toBe(record)
+      await wrapper.setProps({ song: track(2, '/two') })
+      expect(wrapper.get('.detail-sleeve').element).not.toBe(sleeve)
+      expect(wrapper.get('.record-stage .record').element).not.toBe(record)
+    } finally { wrapper.unmount() }
+  })
+
   it.each([1, 2])('cycles mini playback modes with %i tracks without switching songs', async count => {
     const wrapper = mount(AudioPlayer, {
       props: { song: song(1, '/one'), queue: queue.slice(0, count), minimized: true },

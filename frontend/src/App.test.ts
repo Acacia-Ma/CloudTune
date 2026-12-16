@@ -904,6 +904,41 @@ describe('App music workflow', () => {
     wrapper.unmount()
   })
 
+  it('counts both theme clicks before the first snapshot is ready', async () => {
+    const original = Object.getOwnPropertyDescriptor(document, 'startViewTransition')
+    const skip = vi.fn()
+    let snapshot!: () => Promise<void>
+    let finish!: () => void
+    vi.stubGlobal('CSS', { ...window.CSS, registerProperty: vi.fn() })
+    Object.defineProperty(document, 'startViewTransition', { configurable:true, value:(paint: () => Promise<void>) => {
+      snapshot = paint
+      return { ready:Promise.resolve(), skipTransition:skip, finished:new Promise<void>(resolve => { finish = resolve }) }
+    } })
+    const wrapper = mount(App)
+    try {
+      const button = wrapper.get('.theme-glyph').element.closest('button')!
+      button.click()
+      expect(JSON.parse(localStorage.getItem('ct_settings')!).theme).toBe('dark')
+      const staleSnapshot = snapshot
+      const finishFirst = finish
+      button.click()
+      await staleSnapshot()
+      finishFirst()
+      expect(document.documentElement.classList.contains('theme-live')).toBe(false)
+      expect(skip).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(localStorage.getItem('ct_settings')!).theme).toBe('light')
+      await snapshot()
+      expect(document.documentElement.dataset.theme).toBe('light')
+    } finally {
+      finish?.()
+      await flushPromises()
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      if (original) Object.defineProperty(document, 'startViewTransition', original)
+      else Reflect.deleteProperty(document, 'startViewTransition')
+    }
+  })
+
   it('applies the selected theme to the document and follows system color changes', async () => {
     localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, theme: 'system' }))
     let onColorSchemeChange: ((event: MediaQueryListEvent) => void) | undefined

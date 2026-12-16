@@ -351,10 +351,6 @@ a:hover { color: var(--primary-hover); }
   .ant-modal-root .ant-modal-confirm-btns .ant-btn { width: 100%; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
-}
-
 .id-choice { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .id-choice select { padding: 4px 8px; background: var(--surface); color: var(--text-strong); border: 1px solid var(--border); border-radius: 5px; }
 .track-open { padding: 0; border: 0; background: transparent; cursor: pointer; font: inherit; text-align: start; }

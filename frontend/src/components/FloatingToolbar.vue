@@ -7,7 +7,7 @@ import { Button, Tooltip, Popover, Dropdown, Menu, MenuItem } from 'ant-design-v
 
 defineProps<{ progress?:number; taskCount?:number; keepPlayback?: boolean; account?: { username: string; admin: boolean; csrf?:string } | null; dark?: boolean; showBacktop?: boolean }>()
 const accountOpen = ref(false)
-const emit = defineEmits<{ tasks: []; help: []; theme: []; reset: []; settings: []; backtop: [] }>()
+const emit = defineEmits<{ tasks: []; help: []; theme: [event: MouseEvent]; reset: []; settings: []; backtop: [] }>()
 </script>
 
 <template>
@@ -31,7 +31,7 @@ const emit = defineEmits<{ tasks: []; help: []; theme: []; reset: []; settings: 
     </Popover>
     <Tooltip v-if="canDownload" title="下载任务"><Button class="desktop-action task-trigger" type="text" shape="circle" aria-label="下载任务" @click="emit('tasks')"><DownloadOutlined/><svg v-if="progress!=null" class="download-ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" fill="none" pathLength="100" :stroke-dasharray="Math.max(3,progress*100)+' 100'"/></svg><i v-if="taskCount" class="task-badge">{{taskCount}}</i></Button></Tooltip>
     <Tooltip title="使用帮助"><Button class="desktop-action" type="text" shape="circle" aria-label="使用帮助" @click="emit('help')"><QuestionCircleOutlined /></Button></Tooltip>
-    <Tooltip :title="dark ? '切换浅色模式' : '切换深色模式'"><Button type="text" shape="circle" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="emit('theme')"><span class="theme-glyph" aria-hidden="true">{{ dark ? '☀' : '☾' }}</span></Button></Tooltip>
+    <Tooltip :title="dark ? '切换浅色模式' : '切换深色模式'"><Button type="text" shape="circle" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="emit('theme', $event)"><span :key="String(dark)" class="theme-glyph" aria-hidden="true">{{ dark ? '☀' : '☾' }}</span></Button></Tooltip>
     <Tooltip title="重置页面"><Button class="desktop-action" type="text" shape="circle" aria-label="重置页面" @click="emit('reset')"><ReloadOutlined /></Button></Tooltip>
     <Tooltip title="偏好设置"><Button class="desktop-action" type="text" shape="circle" aria-label="偏好设置" @click="emit('settings')"><SettingOutlined /></Button></Tooltip>
     <Dropdown :trigger="['click']" placement="bottomRight" overlay-class-name="mobile-toolbar-overlay" :arrow="false">

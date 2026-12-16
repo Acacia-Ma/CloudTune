@@ -4,6 +4,7 @@ const STORAGE_KEY = 'ct_settings'
 
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: 'light',
+  motion: 'system',
   color: '',
   quality: 'standard',
   metadata: true,

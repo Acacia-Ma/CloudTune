@@ -129,6 +129,7 @@ export interface DownloadSongFile {
 export interface DownloadProgress {
   label: string
   percent?: number
+  speed?: string
 }
 export type ReportDownload = (progress: DownloadProgress) => void
 
@@ -137,6 +138,34 @@ function bytesProgress(label: string, received: number, total: number): Download
   return {
     label: label + ' · ' + mb(received) + (total ? ' / ' + mb(total) : '') + ' MB',
     percent: total ? Math.min(100, Math.floor(100 * received / total)) : undefined,
+  }
+}
+
+// Each transfer leg has its own clock. Never count cached bytes as network traffic.
+function trackRate(label: string, initial?: number) {
+  let last = initial
+  let then = performance.now()
+  let rate = 0
+  return (received: number, total: number) => {
+    const progress = bytesProgress(label, received, total)
+    const now = performance.now()
+    const seconds = (now - then) / 1000
+    if (last == null || received < last || seconds > 5) {
+      rate = 0
+      last = received
+      then = now
+    } else if (seconds >= .7) {
+      const measured = (received - last) / seconds
+      rate = rate && measured ? rate * .6 + measured * .4 : measured
+      last = received
+      then = now
+    }
+    if (rate && (!total || received < total)) {
+      const speed = rate >= 1048576 ? (rate / 1048576).toFixed(1) + ' MB/s' : Math.ceil(rate / 1024) + ' KB/s'
+      const eta = Math.ceil((total - received) / rate)
+      progress.speed = speed + (total ? ' · 本阶段约剩 ' + (eta < 60 ? eta + ' 秒' : Math.ceil(eta / 60) + ' 分钟') : '')
+    }
+    return progress
   }
 }
 
@@ -151,6 +180,7 @@ async function receiveFile(response: Response, report?: ReportDownload, transfer
   if (transfer) Object.assign(transfer, { size: total, mime: type })
   const reader = response.body.getReader()
   let received = offset
+  const receiving = trackRate('接收文件', offset)
   let committed = offset
   let lastUpdate = 0
   let token = transfer?.token
@@ -170,7 +200,7 @@ async function receiveFile(response: Response, report?: ReportDownload, transfer
     }
     if (done) break
     if (Date.now() - lastUpdate >= 100) {
-      report(bytesProgress('接收文件', received, total))
+      report(receiving(received, total))
       lastUpdate = Date.now()
     }
   }
@@ -235,6 +265,7 @@ export async function downloadSongWithFilename(id: string | number, quality: str
       report?.(bytesProgress('已恢复文件', offset, offset))
       return { blob: new Blob(parts, { type: transfer.mime }), filename: transfer.filename ?? null }
     }
+    const preparing = trackRate('服务器下载音频')
     const deadline = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() > deadline) throw new Error('下载任务等待超时，请重试')
@@ -242,7 +273,7 @@ export async function downloadSongWithFilename(id: string | number, quality: str
       const { data: { stage, received, total } } = await retryDownload('查询进度', true, report,
         async () => (await post(params)).json())
       if (stage === 'ready') break
-      if (stage === 'downloading') report?.(bytesProgress('服务器下载音频', received, total))
+      if (stage === 'downloading') report?.(preparing(received, total))
       else if (stage === 'tagging') report?.({ label: '写入元数据' })
       else if (stage === 'queued') report?.({ label: '等待下载' })
       else if (stage === 'resolving') report?.({ label: '获取音源和歌词' })

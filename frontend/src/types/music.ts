@@ -76,6 +76,7 @@ export interface ResultCollection {
 }
 
 export interface Preferences {
+  motion?: import('../utils/motion').Motion
   theme: 'light' | 'dark' | 'system' | string
   color: string
   quality: string

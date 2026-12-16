@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { motionEnabled } from '../utils/motion'
 import MobileSheet from './MobileSheet.vue'
 import { phoneLanguage, phoneSize } from '../utils/playerPrefs'
 import { usePhone } from '../utils/usePhone'
@@ -138,7 +139,7 @@ function followCurrent() {
   userScrolling = false
   browsing.value = false
   const top = followPosition()
-  if (top !== null) box.value?.scrollTo?.({ top, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  if (top !== null) box.value?.scrollTo?.({ top, behavior: motionEnabled() ? 'smooth' : 'instant' })
 }
 
 function wordProgress(time: number, duration: number, now: number): number {
@@ -213,6 +214,19 @@ watch([rows, currentIndex, language], () => {
 watch(() => clock.value, (seconds) => updateActiveWords(seconds), { flush: 'post' })
 
 watch(rows, () => { browsing.value = false; userScrolling = false })
+// Offset only nearby rows on a normal one-line advance. Seeking and manual browsing stay immediate.
+watch(currentIndex, (index, previous) => {
+  const pane = box.value
+  if (previous < 0 || index !== previous + 1 || !motionEnabled() || browsing.value || scrubbing.value ||
+      !pane?.clientHeight || userScrolling || !pane.scrollHeight || pane.scrollHeight <= pane.clientHeight) return
+  const active = pane.querySelector('.lyric-line.active')?.parentElement
+  if (!active?.animate) return
+  let row = active.nextElementSibling
+  for (let i = 1; row && i <= 3; i++, row = row.nextElementSibling) {
+    row.animate([{ translate:'0 0' }, { translate:'0 ' + i * 2 + 'px', offset:.35 }, { translate:'0 0' }],
+      { duration:260 + i * 34, easing:'ease-in-out' })
+  }
+}, { flush: 'post' })
 watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
   await nextTick()
   updateEdges()
@@ -274,7 +288,7 @@ watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
     ref="box"
     class="lyric-panel"
     :style="[lyricStyle, { '--lyric-size': fontSize + 'px' }]"
-    :class="{ focused: focusLyrics, 'fade-top': !firstVisible, 'fade-bottom': !lastVisible }"
+    :class="{ browsing, focused: focusLyrics, 'fade-top': !firstVisible, 'fade-bottom': !lastVisible }"
     aria-label="同步歌词"
     @wheel.passive="noteUserScroll"
     @touchmove.passive="noteUserScroll"
@@ -324,7 +338,7 @@ watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
 
 <style scoped>
 .lyric-panel { position: relative; max-height: 264px; overflow-y: auto; padding: 12px; border: 1px solid var(--border-2, rgb(29 35 48 / 8%)); border-radius: 10px; background: var(--card-solid, #fff); text-align: center; scroll-behavior: smooth; }
-.lyric-line { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; opacity: .55; transition: opacity .2s ease, transform .2s ease; }
+.lyric-line { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; opacity: .55; transition: opacity .26s ease, transform .32s var(--glide), color .18s; }
 .lyric-line:hover { opacity: .85; }
 .lyric-line.sung { opacity: .8; }
 .lyric-line.active { opacity: 1; transform: scale(1.02); }
@@ -456,4 +470,5 @@ watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
 .browse-actions button { position:static; margin:0; height:44px; border-radius:24px; font-size:13px; background:var(--surface-raised); border:1px solid var(--border); padding:0 14px }
 .browse-actions .browse-time { color:var(--primary); font-variant-numeric:tabular-nums }
 @media(max-width:800px){ .lyric-panel.fade-top { --top-fade:min(12%,48px) } .lyric-panel.fade-bottom { --bottom-fade:min(12%,48px) } }
+
 </style>

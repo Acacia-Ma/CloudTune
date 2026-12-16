@@ -250,7 +250,7 @@ function chooseRow(event:MouseEvent,index:number) {
     <div v-if="previewQuality" class="search-column-head" aria-hidden="true"><span>歌曲</span><span class="artist-head">歌手</span><span class="album-head">专辑</span><span>操作</span></div>
     <List v-if="visible.length" :data-source="visible" :loading="busy" class="track-list">
       <template #renderItem="{ item, index }">
-        <List.Item :key="String(item.id)" class="track-row" @click.capture="chooseRow($event,index)" :data-chosen="phone && selecting && selected.has(index)" @contextmenu="!selecting && popup?.open($event,item)" :class="{ 'is-previewing': previewId === item.id && previewState === 'playing' }">
+        <List.Item :key="String(item.id)" class="track-row" :style="{ '--row-index': index }" @click.capture="chooseRow($event,index)" :data-chosen="phone && selecting && selected.has(index)" @contextmenu="!selecting && popup?.open($event,item)" :class="{ 'is-previewing': previewId === item.id && previewState === 'playing' }">
           <template #actions>
             <input v-if="previewQuality && selecting && !phone" v-model="selected" type="checkbox" class="track-choice" title="按住 Shift 选择连续歌曲" @click="choose($event,index)" :value="index" :aria-label="`选择歌曲：${trackTitle(item)}`" :disabled="batchDownloading">
             <button v-if="previewQuality && !selecting" class="preview-track"

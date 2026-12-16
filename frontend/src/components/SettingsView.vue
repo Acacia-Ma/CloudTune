@@ -21,7 +21,7 @@ import type { Preferences } from '../types/music'
 const canDownload = useDownloadPermission()
 const props = defineProps<{ records?: Partial<Record<'search'|'history'|'heard'|'tasks',string[]>>; localCounts?: {search?:number;history?:number;queue:number}; keepPlayback?: boolean; preferences: Preferences }>()
 const emit = defineEmits<{
-  'update:preferences': [value: Preferences]
+  'update:preferences': [value: Preferences, event?: MouseEvent]
   clearLocal: [key:'search'|'history'|'queue'|'heard'|'tasks']
   back: []
   about: []
@@ -119,8 +119,8 @@ function update(change: Partial<Preferences>) {
   emit('update:preferences', { ...props.preferences, ...change })
 }
 
-function followSystem(enabled: boolean) {
-  update({ theme: enabled ? 'system' : window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light' })
+function followSystem(enabled: boolean, event?: Event) {
+  emit('update:preferences', { ...props.preferences, theme: enabled ? 'system' : window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light' }, event instanceof MouseEvent ? event : undefined)
 }
 
 function ktvGradientStyle(key: string) {
@@ -165,12 +165,12 @@ useBack(()=>!!page.value,()=>visit(''),40)
     </section>
     <section v-if="!phone || page==='appearance'" class="settings-group" aria-labelledby="appearance-heading">
       <h3 id="appearance-heading" class="appearance-heading">外观
-        <label>跟随系统 <Switch aria-label="跟随系统" :checked="preferences.theme === 'system'" @update:checked="followSystem(!!$event)" /></label>
+        <label>跟随系统 <Switch aria-label="跟随系统" :checked="preferences.theme === 'system'" @change="(checked, event) => followSystem(!!checked, event)" /></label>
       </h3>
       <div class="theme-picker">
         <div class="theme-options" role="group" aria-label="主题模式">
           <Button v-for="option in themeOptions" :key="option.value" type="text" class="theme-option"
-            :aria-pressed="preferences.theme === option.value" @click="update({ theme: option.value })">
+            :aria-pressed="preferences.theme === option.value" @click="emit('update:preferences', { ...preferences, theme: option.value }, $event)">
             <span class="theme-preview" aria-hidden="true">
               <span class="scene" :data-palette="option.value">
                 <span class="sample-player">
@@ -184,6 +184,13 @@ useBack(()=>!!page.value,()=>visit(''),40)
             <span class="theme-caption">{{ option.label }}<CheckOutlined v-if="preferences.theme === option.value" class="theme-selected" aria-hidden="true" /></span>
           </Button>
         </div>
+      </div>
+      <div class="settings-row">
+        <span>界面动效<small>主题水波、页面切换与播放器动画</small></span>
+        <Select aria-label="界面动效" class="settings-select" :value="preferences.motion || 'system'"
+          :options="[{value:'system',label:'跟随系统'},{value:'full',label:'完整动效'},
+            {value:'simple',label:'简约动效'},{value:'off',label:'关闭动效'}]"
+          @change="update({ motion: $event as Preferences['motion'] })" />
       </div>
       <div class="settings-row accent-row">
         <span>强调色 <small>{{ accentName }}</small></span>

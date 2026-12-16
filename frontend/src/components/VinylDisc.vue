@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { motionEnabled } from '../utils/motion'
 defineProps<{ artwork?: string | null; playing: boolean; hoverable?: boolean }>()
 const ramps = new WeakMap<HTMLElement, number>()
 function stopRamp(el: HTMLElement) {
@@ -10,7 +11,7 @@ const vSpin = {
   updated(el: HTMLElement, binding: { value: boolean; oldValue: boolean | null }) {
     if (binding.value === binding.oldValue || !el.getAnimations || typeof CSSAnimation === 'undefined') return
     const animation = el.getAnimations().find(a => a instanceof CSSAnimation && a.animationName.includes('record-spin'))
-    if (!animation || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    if (!animation || !motionEnabled()) return
     stopRamp(el)
     const start = performance.now()
     const from = binding.value && animation.playbackRate === 1 ? 0 : animation.playbackRate

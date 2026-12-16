@@ -45,7 +45,7 @@ function change(event: Event) {
     <span v-if="visible" class="volume-tip" aria-hidden="true">{{ percent }}%</span>
     <button type="button" class="volume-toggle" :aria-label="label" :title="label"
       :disabled="disabled" @click="sound.toggle(); feedback()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+      <svg :key="sound.audible === 0 ? 'muted' : 'audible'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 9h4l5-4v14l-5-4H3z" />
         <path v-if="sound.audible === 0" d="m16 10 5 5m0-5-5 5" />

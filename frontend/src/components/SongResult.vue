@@ -97,6 +97,8 @@ const emit = defineEmits<{
 
 const mobilePanel = defineModel<'lyrics' | 'queue'>('mobilePanel', { default: 'lyrics' })
 const downloadOpen = ref(false)
+const audioPending = computed(() => props.downloading || props.audioState?.kind === 'pending')
+const downloadPercent = computed(() => props.audioState?.progress?.percent)
 watch(() => props.song.id, () => { downloadOpen.value = false })
 const queuePane = ref<HTMLElement | null>(null)
 function changePanel(panel:'lyrics'|'queue') {
@@ -264,8 +266,21 @@ function onLyricSeek(seconds: number) {
                   :value="(changingQuality ? selectedQuality : fallbackLevel || downloadSong.level) || selectedQuality || 'standard'"
                   :loading="changingQuality" @update:value="emit('selectQuality', $event)" />
               </div>
-              <div v-if="mobileLayout && canDownload" class="downloads">
-                <Button type="primary" class="song-download" :loading="downloading" :aria-expanded="downloadOpen" @click="downloadOpen=true"><SaveIcon/> 下载</Button>
+              <Button v-if="canDownload && audioPending" class="song-download transfer-active"
+                type="primary" disabled aria-busy="true">
+                <span v-if="downloadPercent != null" class="transfer-fill" aria-hidden="true"
+                  :style="{ transform: 'scaleX(' + downloadPercent / 100 + ')' }"></span>
+                <span class="transfer-label">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path class="transfer-arrow" d="M12 3v11m-5-5 5 5 5-5"/>
+                    <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+                  </svg>
+                  下载中
+                </span>
+              </Button>
+              <div v-else-if="mobileLayout && canDownload" class="downloads">
+                <Button type="primary" class="song-download" :aria-expanded="downloadOpen" @click="downloadOpen=true"><SaveIcon/> 下载</Button>
                 <MobileSheet v-if="downloadOpen" title="下载歌曲" @close="downloadOpen=false">
                   <div class="save-summary">
                     <img v-if="song.pic" :src="song.pic" alt="" referrerpolicy="no-referrer">
@@ -279,11 +294,11 @@ function onLyricSeek(seconds: number) {
               <Button v-else-if="canDownload"
                 type="primary"
                 class="song-download"
-                :loading="downloading || audioState?.kind === 'pending'"
                 :disabled="changingQuality || !downloadSong.url"
                 @click="emit('download', downloadSong)"
               >
-                {{ audioState?.kind === 'started' ? '✓ 已开始下载' : zipPack ? '下载 ZIP' : '下载音频' }}
+                <span v-if="audioState?.kind === 'started'" class="saved-check">✓ 已开始下载</span>
+                <template v-else>{{ zipPack ? '下载 ZIP' : '下载音频' }}</template>
               </Button>
               <Button v-if="!mobileLayout || !canDownload" class="lyric-download" aria-label="下载歌词" :disabled="!lyricFile.content" @click="emit('downloadLyrics', song)">{{ lyricState?.kind === 'started' ? '✓ 已开始下载' : lyricFile.content ? '下载歌词' : '暂无歌词可下载' }}<span v-if="lyricFile.content && lyricState?.kind !== 'started'">（{{ lyricFile.extension.slice(1).toUpperCase() }}）</span></Button>
             </div>
@@ -302,7 +317,7 @@ function onLyricSeek(seconds: number) {
             <p v-if="lyricFile.content && lyricFile.extension === '.txt'" class="download-format-note">这首歌的歌词没有时间轴，将保存为 TXT 文本。</p>
           </section>
         </div>
-        <div v-if="queue.length && !mobileLayout" class="mobile-panel-switch" role="group" aria-label="详情视图">
+        <div v-if="queue.length && !mobileLayout" class="mobile-panel-switch" :class="{ 'on-queue': mobilePanel === 'queue' }" role="group" aria-label="详情视图">
           <button type="button" :aria-pressed="mobilePanel === 'lyrics'" @click="mobilePanel = 'lyrics'">歌词</button>
           <button type="button" :aria-pressed="mobilePanel === 'queue'" @click="changePanel('queue')">队列 <small>{{ queue.length }}</small></button>
         </div>
@@ -384,6 +399,31 @@ function onLyricSeek(seconds: number) {
 .download-specs dd { margin: 3px 0 0; color: var(--text-strong); font-size: 13px; font-weight: 600; }
 .download-format-note { margin: 0; color: var(--text-2); font-size: 12px; }
 .detail-quality { display: grid; gap: 4px; width: 136px; max-width: 100%; --quality-select-height: 32px; }
+.player-section .song-download { min-width: 8.5em; }
+.saved-check { display:inline-block; animation:confirm-pop .28s var(--spring) }
+.player-section .transfer-active:disabled {
+  position: relative;
+  overflow: hidden;
+  cursor: progress;
+  opacity: 1;
+}
+.transfer-fill {
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: .12;
+  transform-origin: left;
+  transition: transform .25s ease-out;
+}
+.transfer-label { position: relative; display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+.transfer-label svg { overflow: visible; }
+@keyframes transfer-drop {
+  0% { transform: translateY(-4px); opacity: 0; }
+  25% { opacity: 1; }
+  65% { transform: translateY(2px); opacity: 1; }
+  90%, 100% { transform: translateY(3px); opacity: 0; }
+}
+.transfer-arrow { animation: transfer-drop 1.15s ease-in-out infinite; }
 .player-section .lyric-download:disabled { color: var(--text-2); background: var(--surface); border-color: var(--border-2); box-shadow: none; }
 .detail-quality label { font-size: 12px; color: var(--text-2); }
 
@@ -394,11 +434,12 @@ function onLyricSeek(seconds: number) {
 .lyrics-heading h3 { margin: 0; color: var(--text-strong); font-size: 16px; font-weight: 650; }
 .listen-lyrics-card :deep(.lyric-panel) { flex: 1; max-height: 520px; min-height: 320px; padding: 28px 12px; border: 0; background: transparent; }
 .listen-queue { max-height: 430px; overflow-y: auto; padding: 4px 0 4px 15px; border-left: 1px solid var(--border-2); }
-  .mobile-panel-switch { display: flex; border-bottom: 1px solid var(--border-2); }
-  .mobile-panel-switch button { position: relative; flex: 1; min-height: 44px; border: 0; background: transparent; color: var(--text-2); font: inherit; cursor: pointer; }
+  .mobile-panel-switch { position:relative; display: flex; border-bottom: 1px solid var(--border-2); }
+  .mobile-panel-switch button { transition:color .18s; position: relative; flex: 1; min-height: 44px; border: 0; background: transparent; color: var(--text-2); font: inherit; cursor: pointer; }
   .mobile-panel-switch button[aria-pressed="true"] { color: var(--text-strong); font-weight: 650; }
   .mobile-panel-switch small { color: var(--text-2); font-weight: 400; }
-  .mobile-panel-switch button[aria-pressed="true"]::after { content: ""; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 24px; height: 3px; border-radius: 3px; background: var(--primary); }
+  .mobile-panel-switch::after { content:""; position:absolute; bottom:0; left:0; width:50%; height:3px; pointer-events:none; background:linear-gradient(var(--primary),var(--primary)) center/24px 100% no-repeat; transition:transform .24s var(--glide) }
+  .mobile-panel-switch.on-queue::after { transform:translateX(100%) }
   .listen-app-shell .mobile-panel-hidden { display: none; }
   .has-queue .lyrics-heading { display:none; }
 

@@ -1,0 +1,127 @@
+:root {
+  --glide: cubic-bezier(.22,.75,.24,1);
+  --spring: cubic-bezier(.24,1.42,.42,1);
+}
+
+/* Only the outgoing theme is a snapshot. The new page stays clickable. */
+html.theme-live { view-transition-name:none }
+html.theme-live, html.theme-live *, html.theme-live *::before, html.theme-live *::after {
+  transition-duration:0s !important;
+  transition-delay:0s !important;
+}
+.theme-wave::view-transition,
+.theme-wave::view-transition-group(root),
+.theme-wave::view-transition-image-pair(root),
+.theme-wave::view-transition-old(root) {
+  pointer-events:none !important;
+  animation:none;
+  mix-blend-mode:normal;
+}
+@property --wave-edge {
+  syntax:"<length>";
+  inherits:false;
+  initial-value:0px;
+}
+@keyframes theme-ripple {
+  from { --wave-edge:0px }
+  to { --wave-edge:var(--wave-radius) }
+}
+.theme-wave::view-transition-old(root) {
+  animation:theme-ripple .82s cubic-bezier(.32,.08,.32,1) both;
+  mask-image:radial-gradient(circle at var(--wave-origin),
+    transparent calc(var(--wave-edge) - var(--wave-softness)),
+    #0002 calc(var(--wave-edge) - var(--wave-softness) * .68),
+    #000c calc(var(--wave-edge) - var(--wave-softness) * .26),
+    black var(--wave-edge));
+}
+@media(max-width:800px) {
+  .theme-wave::view-transition-old(root) { animation-duration:.68s }
+}
+@keyframes confirm-pop {
+  from { opacity:0; scale:.52 }
+  to { opacity:1; scale:1 }
+}
+@keyframes soft-arrival {
+  from { opacity:0; translate:0 9px }
+  to { opacity:1; translate:0 0 }
+}
+@keyframes fade-in { from { opacity:0 } }
+@keyframes button-change { from { opacity:.3; scale:.64; rotate:-12deg } }
+@keyframes panel-arrive { from { opacity:.15; translate:var(--panel-x,0) 0 } }
+@keyframes meter-scan { from { transform:translateX(-110%) } to { transform:translateX(330%) } }
+
+html[data-motion=full] :is(.settings-view,.stats-view,.song-result.current-detail,.track-list-card,.folded-history[open] .history-row,.feedback-alert,.download-progress) {
+  animation:soft-arrival .28s var(--glide);
+}
+html[data-motion=full] .track-row:nth-child(-n+7) {
+  animation:soft-arrival .25s var(--glide) backwards;
+  animation-delay:calc(var(--row-index,0) * 28ms);
+}
+html[data-motion=full] :is(.settings-group,.settings-view .index,.page-content) { animation:fade-in .22s ease-out }
+html[data-motion=full] .backtop-button { animation:confirm-pop .25s var(--spring) }
+html[data-motion=full] .download-ring circle { transition:stroke-dasharray .28s var(--glide) }
+html[data-motion=full] .task-badge { animation:confirm-pop .28s var(--spring) }
+html[data-motion=full] .quality-choices button { transition:color .16s, background-color .16s }
+html[data-motion=full] .theme-glyph { animation:button-change .25s var(--spring) }
+@supports (interpolate-size:allow-keywords) {
+  html[data-motion=full] .folded-history::details-content {
+    interpolate-size:allow-keywords; height:0; overflow:clip;
+    transition:height .24s var(--glide),content-visibility .24s allow-discrete;
+  }
+  html[data-motion=full] .folded-history[open]::details-content { height:auto }
+}
+html[data-motion=full] :is(.listen-lyrics-card,.listen-queue):not(.mobile-panel-hidden) {
+  animation:panel-arrive .22s var(--glide);
+}
+.listen-lyrics-card { --panel-x:-10px }
+.listen-queue { --panel-x:10px }
+html[data-motion=full] :is(.player-icon,.stage-open,.stage-exit,.queue-trigger,.mini-cover,.floating-toolbar button,.task-info button,.theme-option,.song-download,.lyric-download,.submit-button) {
+  transition:scale .19s var(--spring),color .16s,background-color .16s,box-shadow .18s,filter .18s;
+}
+html[data-motion=full] :is(.player-icon,.stage-open,.stage-exit,.queue-trigger,.mini-cover,.floating-toolbar button,.task-info button,.theme-option,.song-download,.lyric-download,.submit-button):active:not(:disabled) {
+  scale:.94; transition-duration:.09s;
+}
+html[data-motion=full] :is(.art-control > .anticon,.volume-toggle > svg) { animation:button-change .21s var(--spring) }
+html[data-motion=full] .step-button > .anticon { transition:translate .18s var(--glide) }
+html[data-motion=full] .player-seek::-webkit-slider-thumb,
+html[data-motion=full] .volume-slider::-webkit-slider-thumb { transition:scale .17s var(--spring),opacity .16s }
+html[data-motion=full] input[type=range]:active::-webkit-slider-thumb { scale:1.24 }
+html[data-motion=full] input[type=range]:active::-moz-range-thumb { scale:1.24 }
+@media (hover:hover) and (pointer:fine) {
+  html[data-motion=full] .player-icon.player-play:hover:enabled:not(:active) {
+    scale:1.06; box-shadow:0 7px 23px color-mix(in srgb,var(--primary) 38%,transparent);
+  }
+  html[data-motion=full] .step-button:hover:enabled > .anticon { translate:2px 0 }
+  html[data-motion=full] .step-button[aria-label="上一首"]:hover:enabled > .anticon { translate:-2px 0 }
+  html[data-motion=full] .stage-open:hover { background-color:var(--primary-a10); color:var(--primary) }
+}
+.task-info progress { appearance:none; overflow:hidden; border:0; border-radius:9px; background:var(--border-2) }
+.task-info progress::-webkit-progress-bar { background:transparent }
+.task-info progress::-webkit-progress-value { background:linear-gradient(90deg,var(--primary),#42c5ad); border-radius:9px; transition:width .28s var(--glide) }
+.task-info progress::-moz-progress-bar { background:linear-gradient(90deg,var(--primary),#42c5ad); border-radius:9px }
+.task-info progress:indeterminate { appearance:auto }
+
+/* Override even the component-local infinite loops when animations are disabled. */
+@layer motion-preferences {
+html[data-motion=off] *,
+html[data-motion=off] *::before,
+html[data-motion=off] *::after {
+  animation:none !important; transition:none !important; scroll-behavior:auto !important;
+}
+html[data-motion=off],html[data-motion=simple] { scroll-behavior:auto !important }
+html[data-motion=simple] *:not(.transfer-arrow,.submit-spinner,.button-spinner,.anticon-loading,.ant-spin-dot),
+html[data-motion=simple] *::before,
+html[data-motion=simple] *::after {
+  animation:none !important; transition-property:opacity,color,background-color !important;
+  transition-duration:.12s !important; scroll-behavior:auto !important;
+}
+html[data-motion=off] .transfer-meter.waiting i { width:100%; opacity:.45 }
+html[data-motion=off] dialog::backdrop,html[data-motion=simple] dialog::backdrop { animation:none !important }
+}
+
+html[data-motion=full] .lyric-panel:not(.browsing) .lyric-line.active { opacity:1; transform:scale(1.035) }
+html[data-motion=full] .lyric-panel:not(.browsing) .lyric-line.nearby:not(:hover,:focus-visible) { opacity:.78 }
+html[data-motion=full] .lyric-panel:not(.browsing) .lyric-line.far:not(:hover,:focus-visible) { opacity:.42 }
+@media(max-width:800px) {
+  html[data-motion=full] .lyric-panel:not(.browsing) .lyric-line.active { transform:scale(1.018) }
+}

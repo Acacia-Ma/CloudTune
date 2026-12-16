@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { motionEnabled } from '../utils/motion'
 import { useDownloadPermission } from '../utils/downloadPermission'
 import { usePhone } from '../utils/usePhone'
 import { useBack } from '../utils/mobileBack'
@@ -230,15 +231,50 @@ function measureTitle(el: HTMLElement) {
   el.classList.toggle('long', distance > 1)
 }
 let stageScroll=0
+const sleeve = ref<HTMLImageElement>()
+let closingStage = false
+function coverBounds() {
+  const cover = props.minimized ? bar.value?.querySelector('.mini-cover') : sleeve.value
+  const rect = cover?.getBoundingClientRect()
+  return rect && rect.width && rect.bottom > 0 && rect.top < innerHeight ? rect : undefined
+}
+
+// Animate the existing artwork in the top layer without moving the audio element.
+function moveCover(panel: HTMLDialogElement, origin: DOMRect | undefined, reverse: boolean) {
+  const art = panel.querySelector<HTMLElement>('.stage-art')
+  const target = art?.querySelector('.stage-sleeve')?.getBoundingClientRect()
+  if (!art?.animate || !origin || !target?.width || target.width < 75) return
+  const dx = origin.left - target.left
+  const dy = origin.top - target.top
+  const transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + origin.width / target.width + ')'
+  art.animate([{ transform, transformOrigin:'top left' }, { transform:'none', transformOrigin:'top left' }],
+    { duration: reverse ? 260 : 440, direction: reverse ? 'reverse' : 'normal', easing:'cubic-bezier(.22,.75,.24,1)' })
+}
+
 function enterStage() {
-  if (!stage.value || stage.value.open) return
-  stageScroll=window.scrollY
-  stage.value.showModal()
-  if(touchStage.value && !reduced()){
-    stage.value.animate?.([{opacity:.25,transform:'translateY(18%) scale(.94)'},{opacity:1,transform:'none'}],{duration:270,easing:'cubic-bezier(.2,.72,.25,1)'})
-  }
+  const panel = stage.value
+  if (!panel || panel.open) return
+  stageScroll = window.scrollY
+  const origin = motionEnabled() ? coverBounds() : undefined
+  panel.showModal()
   immersive.value = true
-  stage.value.focus({ preventScroll: true })
+  panel.focus({ preventScroll: true })
+  if (!motionEnabled()) return
+  panel.animate?.([{ opacity:0 }, { opacity:1 }], { duration:280, easing:'ease-out' })
+  nextTick(() => {
+    if (panel.open && !closingStage) moveCover(panel, origin, false)
+  })
+}
+function leaveStage() {
+  const panel = stage.value
+  if (!panel?.open || closingStage) return
+  if (!motionEnabled() || !panel.animate) return panel.close()
+  closingStage = true
+  if (!down.value) moveCover(panel, coverBounds(), true)
+  const fadeOut = panel.animate([{ opacity:1 }, { opacity:0, translate:down.value ? '0 18%' : '0 0' }],
+    { duration:down.value ? 165 : 255, easing:'ease-in' })
+  const close = () => { if (panel.open) panel.close(); closingStage = false }
+  fadeOut.finished.then(close, close)
 }
 function exitStage() {
   if(phone.value && props.minimized && !reduced()){
@@ -306,18 +342,28 @@ watch([immersive, playing, buffering, playbackError, drawerOpen, touchStage], ()
 })
 onBeforeUnmount(() => clearTimeout(hideTimer))
 
-// Keep the current artwork until the next image is ready to crossfade.
+// Swap the sleeve and record together once the image is usable. Tracks can share a cover.
 const artwork = ref(props.song.pic)
-watch(() => props.song.pic, (url, _, cleanup) => {
-  if (!url) tint.value = secondaryTint.value = ''
-  if (!url) { artwork.value = ''; return }
+const artworkId = ref(String(props.song.id))
+watch([() => String(props.song.id), () => props.song.pic], ([id, url], _, cleanup) => {
+  const commit = (pic: string) => {
+    artwork.value = pic
+    artworkId.value = id
+    if (!pic) tint.value = secondaryTint.value = ''
+  }
+  if (!url || url === artwork.value) return commit(url || '')
   const image = new Image()
   image.referrerPolicy = 'no-referrer'
-  image.onload = () => { artwork.value = url }
-  image.onerror = () => { artwork.value = tint.value = secondaryTint.value = '' }
+  image.onload = () => commit(url)
+  image.onerror = () => commit('')
   cleanup(() => { image.onload = image.onerror = null })
   image.src = url
 })
+
+function retireSleeve(el: Element) {
+  el.setAttribute('inert', '')
+  el.setAttribute('aria-hidden', 'true')
+}
 
 const unsupportedFormat = computed(() => playbackError.value?.unsupportedFormat === true)
 const playButton = computed(() => ({
@@ -801,7 +847,7 @@ function onKeyboard(event: KeyboardEvent) {
     case 'm': case 'M': sound.toggle(); flashVolume(); break
     case 'h': case 'H': togglePure(); break
     case 'f': case 'F': void fullscreen(); break
-    case 'i': case 'I': immersive.value ? stage.value?.close() : enterStage(); break
+    case 'i': case 'I': immersive.value ? leaveStage() : enterStage(); break
     case '?': helpOpen.value = !helpOpen.value; break
     case ' ':
       event.preventDefault()
@@ -930,7 +976,7 @@ const miniQualityOpen=ref(false)
 watch([phone,()=>props.minimized,()=>props.song.id],()=>{miniQualityOpen.value=false})
 const stageMenu=ref(false)
 const stageLyrics=ref<InstanceType<typeof LyricPanel>>()
-useBack(()=>immersive.value,()=>{ stage.value?.close(); immersive.value=false },50)
+useBack(()=>immersive.value,leaveStage,50)
 useBack(()=>menu.value,()=>{ menu.value=false },65)
 function stageAction(action:'lyrics'|'zoom'|'switch') {
   stageMenu.value=false
@@ -947,7 +993,7 @@ function portraitStage(){ return !window.matchMedia('(orientation:landscape)').m
 const pageOffset = ref(0)
 const lift = ref(0)
 const pageFraction = computed(() => Math.min(1,Math.max(0,(stageView.value==='lyrics'?1:0)-pageOffset.value/Math.max(1,window.innerWidth))))
-function reduced() { return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches }
+function reduced() { return !motionEnabled() }
 function finishPage(el:HTMLElement, change=false) {
   const dx = pageOffset.value
   pageStart = undefined
@@ -1021,7 +1067,7 @@ const pullStage={
   },
   touchend(e:TouchEvent) {
     if(down.value>8 && e.cancelable) e.preventDefault()
-    if(down.value>95) stage.value?.close()
+    if(down.value>95) leaveStage()
     down.value=0
     stageStart=undefined
   },
@@ -1055,7 +1101,7 @@ const pullStage={
     </audio>
 
     <Teleport to="body">
-      <dialog ref="stage" @dblclick="!touchStage && !($event.target as Element).closest('button,input,label,select,.queue-panel,.lyric-panel') && fullscreen()" @cancel="drawerOpen && $event.preventDefault()" class="listening-stage" :style="{ '--ambient': (backdrop !== 'plain' && backdrop !== 'theme') && tint || 'var(--primary-a15)', '--ambient-edge': (backdrop !== 'plain' && backdrop !== 'theme') && secondaryTint || 'var(--primary-a06)' }" aria-label="沉浸播放" @close="exitStage"
+      <dialog ref="stage" @dblclick="!touchStage && !($event.target as Element).closest('button,input,label,select,.queue-panel,.lyric-panel') && fullscreen()" @cancel.prevent="!drawerOpen && leaveStage()" class="listening-stage" :style="{ '--ambient': (backdrop !== 'plain' && backdrop !== 'theme') && tint || 'var(--primary-a15)', '--ambient-edge': (backdrop !== 'plain' && backdrop !== 'theme') && secondaryTint || 'var(--primary-a06)' }" aria-label="沉浸播放" @close="exitStage"
         @click="blankTap" :class="{ 'quiet-stage':quietStage, 'touch-stage':touchStage, 'controls-hidden': controlsHidden, 'pure-stage': pure, 'pure-awake': showPureExit, 'drawer-open': drawerOpen, plain: backdrop === 'plain', flowing: backdrop === 'flow', moving: (playing || coasting) && visible }"
         @pointermove="pure ? revealPureExit() : wakeControls()" @pointerdown="holdControls(true)" @pointerup="holdControls(false)"
         @pointercancel="holdControls(false)" @pointerleave="holdControls(false)" @wheel.passive="wakeControls"
@@ -1091,7 +1137,7 @@ const pullStage={
           <div class="stage-layout" :style="down ? { transform:'translateY('+down+'px) scale('+Math.max(.9,1-down/1600)+')',opacity:Math.max(.4,1-down/400),transition:'none'} : undefined">
             <header class="stage-header" v-on="pullStage">
               <template v-if="touchStage">
-                <button class="player-icon" aria-label="退出沉浸播放" @click="stage?.close()"><DownOutlined/></button>
+                <button class="player-icon" aria-label="退出沉浸播放" @click="leaveStage()"><DownOutlined/></button>
                 <strong>正在播放</strong>
                 <button class="player-icon" aria-label="播放选项" @click="stageMenu=true">•••</button>
               </template>
@@ -1101,18 +1147,21 @@ const pullStage={
               <button v-if="picture?.available" class="player-icon pip-button" aria-label="画中画" title="画中画" :aria-pressed="picture.active" @click="picture.open()"><ExportOutlined /></button>
               <button class="player-icon" title="快捷键（?）" aria-label="快捷键" @click="helpOpen = !helpOpen"><QuestionCircleOutlined /></button>
               <button v-if="fullscreenAvailable" class="player-icon" :title="full ? '退出全屏（F）' : '全屏（F）'" :aria-label="full ? '退出全屏' : '全屏'" @click="fullscreen"><FullscreenExitOutlined v-if="full"/><FullscreenOutlined v-else/></button>
-              <button class="stage-exit" type="button" aria-label="退出沉浸播放" title="退出沉浸播放（Esc）" @click="stage?.close()">
+              <button class="stage-exit" type="button" aria-label="退出沉浸播放" title="退出沉浸播放（Esc）" @click="leaveStage()">
                 <FullscreenExitOutlined /> 退出沉浸
               </button>
               </div>
             </header>
             <div class="stage-main" v-on="stageSwipe" :style="pageOffset && !reduced()?{translate:pageOffset+'px 0',opacity:1-Math.min(.5,Math.abs(pageOffset)/550)}:undefined" :class="{'text-view':phone && stageView==='lyrics'}">
               <section class="stage-album">
-                <div class="stage-art" :class="{waiting:buffering || pending}" v-on="pullStage">
-                  <VinylDisc :artwork="artwork" :playing="playing" />
-                  <Transition name="art-fade">
-                    <img :key="artwork" v-if="artwork" class="stage-sleeve" role="button" tabindex="0" :aria-label="phone?'切换歌词与唱片':'查看大图'" @click="phone ? switchView() : viewer?.open()" @keydown.enter.prevent="phone ? switchView() : viewer?.open()" @keydown.space.prevent="phone ? switchView() : viewer?.open()" @dblclick.stop :src="artwork" alt="" referrerpolicy="no-referrer" />
+                <div class="stage-art" v-on="pullStage">
+                  <Transition name="disc-swap" type="animation">
+                    <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
                   </Transition>
+                  <Transition name="sleeve-swap" type="animation" @before-leave="retireSleeve">
+                    <img :key="artworkId" v-if="artwork" class="stage-sleeve" role="button" tabindex="0" :aria-label="phone?'切换歌词与唱片':'查看大图'" @click="phone ? switchView() : viewer?.open()" @keydown.enter.prevent="phone ? switchView() : viewer?.open()" @keydown.space.prevent="phone ? switchView() : viewer?.open()" @dblclick.stop :src="artwork" alt="" referrerpolicy="no-referrer" />
+                  </Transition>
+                  <span v-if="buffering || pending" class="stage-loader" aria-hidden="true"></span>
                 </div>
                 <div :key="song.id" class="stage-title track-fade">
                   <h2 :title="song.name">{{ song.name }}</h2>
@@ -1155,7 +1204,7 @@ const pullStage={
               <TrackPreview v-if="previousTrack" :track="previousTrack" label="上一首"/>
             </button>
                   <button type="button" class="player-icon player-play" v-bind="playButton" @click="togglePlayback">
-                    <PauseOutlined v-if="playing" /><CaretRightOutlined v-else />
+                    <span class="play-symbol" :class="{ running: playing }" aria-hidden="true"></span>
                   </button>
                   <button type="button" class="player-icon step-button" aria-label="下一首" :disabled="!nextTrack" @click="selectAdjacent(1)"><StepForwardOutlined />
               <TrackPreview v-if="nextTrack" :track="nextTrack" label="下一首"/>
@@ -1171,6 +1220,7 @@ const pullStage={
           </div>
         </template>
       </dialog>
+      <Transition name="mini-dock">
       <aside v-if="minimized" ref="bar" @wheel="wheel" @pointerdown="start" @pointermove="move" @pointerup="end" @pointercancel="end"
         @contextmenu="folded && ($event.preventDefault(), menu = !menu)" class="mini-player" :class="{folded, leftDock:position && parseFloat(position.left)<250, lowSpace: position && parseFloat(position.top) < 114, positioned: !!position, paused: !playing}" :style="{ ...position, ...(lift ? {translate:'0 -'+lift+'px',scale:String(1+lift/3500),transition:'none'}:{}), '--mini-tone':tint || 'transparent', '--played': (duration ? Math.min(100, currentTime / duration * 100) : 0) + '%' }" aria-label="迷你播放器">
         <img v-if="artwork && (!backdrop || backdrop === 'cover' || backdrop === 'flow')" class="mini-tint" alt="" :src="artwork" referrerpolicy="no-referrer" />
@@ -1206,7 +1256,9 @@ const pullStage={
             </span>
             <button :style="slide ? {translate:slide+'px 0'} : undefined" class="mini-cover" :class="{waiting:buffering || pending}" title="进入沉浸播放" aria-label="封面进入沉浸播放" @click="enterStage">
             <FullscreenOutlined class="cover-zoom" />
-              <VinylDisc :key="song.id" class="mini-arrival" :artwork="artwork" :playing="playing" />
+              <Transition name="mini-swap" type="animation">
+                <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
+              </Transition>
             </button>
             <span :key="song.id" class="track-fade" :style="slide ? {translate:slide+'px 0'} : undefined">
               <button class="mini-title" aria-label="打开歌曲详情" :title="song.name + ' · 打开歌曲详情'" @mouseenter="measureTitle($event.currentTarget as HTMLElement)" @click="emit('expand')"><strong>{{ song.name }}</strong></button>
@@ -1228,7 +1280,7 @@ const pullStage={
               <TrackPreview v-if="previousTrack" :track="previousTrack" label="上一首"/>
             </button>
             <button type="button" class="player-icon player-play" v-bind="playButton" @click="togglePlayback">
-              <PauseOutlined v-if="playing" /><CaretRightOutlined v-else />
+              <span class="play-symbol" :class="{ running: playing }" aria-hidden="true"></span>
             </button>
             <button type="button" class="player-icon step-button" aria-label="下一首" :disabled="!nextTrack" @click="selectAdjacent(1)"><StepForwardOutlined />
               <TrackPreview v-if="nextTrack" :track="nextTrack" label="下一首"/>
@@ -1245,6 +1297,7 @@ const pullStage={
           </div>
         </div>
       </aside>
+      </Transition>
     </Teleport>
 
     <PicturePlayer :colors="playerStyle" ref="picture" :song="song" :playing="playing" :duration="duration" :seconds="currentTime" :mode="playbackMode" :mode-name="modeLabel" :muted="!sound.audible" @mode="chooseMode(nextMode)" @mute="sound.toggle()" :previous="!!previousTrack" :next="!!nextTrack"
@@ -1262,9 +1315,11 @@ const pullStage={
         <button type="button" class="art-control" :title="playTitle" :disabled="playButton.disabled" @click="togglePlayback">
           <PauseOutlined v-if="playing" /><CaretRightOutlined v-else />
         </button>
-        <VinylDisc :artwork="artwork" :playing="playing" />
-        <Transition name="art-fade">
-          <img v-if="artwork" :key="artwork" class="detail-sleeve" :src="artwork"
+        <Transition name="disc-swap" type="animation">
+          <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
+        </Transition>
+        <Transition name="sleeve-swap" type="animation" @before-leave="retireSleeve">
+          <img v-if="artwork" :key="artworkId" ref="sleeve" class="detail-sleeve" :src="artwork"
             :alt="(song.name || '歌曲') + ' 封面'" referrerpolicy="no-referrer" />
         </Transition>
       </div>
@@ -1308,8 +1363,7 @@ const pullStage={
               <TrackPreview v-if="previousTrack" :track="previousTrack" label="上一首"/>
             </button>
       <button type="button" class="player-icon player-play" v-bind="playButton" @click="togglePlayback">
-        <PauseOutlined v-if="playing" />
-        <CaretRightOutlined v-else />
+        <span class="play-symbol" :class="{ running: playing }" aria-hidden="true"></span>
       </button>
       <button type="button" class="player-icon step-button" aria-label="下一首" :disabled="!nextTrack" @click="selectAdjacent(1)"><StepForwardOutlined />
               <TrackPreview v-if="nextTrack" :track="nextTrack" label="下一首"/>
@@ -1659,6 +1713,47 @@ const pullStage={
 .pure-stage:is(.pure-awake,:has(.pure-exit:hover,.pure-exit:focus-visible),.drawer-open) { cursor:auto; }
 .pure-progress { position:absolute; z-index:3; bottom:0; inset-inline:0; height:2px; background:var(--border); pointer-events:none }
 .pure-progress i { display:block; height:100%; background:var(--primary); transform-origin:left; transition:transform .2s linear }
+/* The sleeve is one unit wide and the disc is .96 units wide in a 1.36 unit stage. */
+:is(.stage-art,.record-stage) { --pocket: -39.5833%; --exchange: 920ms }
+:is(.stage-art,.record-stage):not(:has(.stage-sleeve,.detail-sleeve)) { --pocket:50% }
+.record.disc-swap-leave-active { transition:none !important; animation:disc-return 260ms ease-in both }
+.record.disc-swap-enter-active { transition:none !important; animation:disc-release var(--exchange) both }
+.sleeve-swap-leave-active {
+  pointer-events:none;
+  animation:sleeve-out calc(var(--exchange) * .61) both;
+}
+.sleeve-swap-enter-active { animation:sleeve-in calc(var(--exchange) * .79) both }
+.mini-swap-leave-active { animation:mini-out .24s ease-in both }
+.mini-swap-enter-active { animation:mini-in .52s var(--glide) both }
+@keyframes disc-return {
+  0% { opacity:1 }
+  85% { opacity:1 }
+  100% { translate:var(--pocket) 0; rotate:-14deg; opacity:0 }
+}
+@keyframes disc-release {
+  0%, 24% { translate:var(--pocket) 0; rotate:-32deg; opacity:0 }
+  32%, 57% { translate:var(--pocket) 0; rotate:-28deg; opacity:1; animation-timing-function:var(--glide) }
+  100% { rotate:0deg; opacity:1 }
+}
+@keyframes sleeve-out {
+  0%, 35% { opacity:1; transform:none }
+  100% { opacity:0; transform:translate(-9%,5%) rotate(-7deg) scale(.89) }
+}
+@keyframes sleeve-in {
+  0%, 30% { opacity:0; transform:translate(12%,-6%) rotate(7deg) scale(.91) }
+  76% { opacity:1; transform:translate(-.8%,0) rotate(-.6deg) scale(1.005) }
+  100% { opacity:1; transform:none }
+}
+@keyframes mini-out {
+  to { transform:translateX(-22%) rotate(-35deg) scale(.76); opacity:0 }
+}
+@keyframes mini-in {
+  0%, 18% { transform:translateX(25%) rotate(-58deg) scale(.75); opacity:0 }
+  100% { transform:none; opacity:1 }
+}
+@media(max-width:800px) {
+  :is(.stage-art,.record-stage) { --exchange:800ms }
+}
 .art-fade-enter-active, .art-fade-leave-active { transition: opacity .38s ease; }
 .stage-blur.art-fade-enter-active, .stage-blur.art-fade-leave-active { transition-duration: .65s; }
 .art-fade-enter-from, .art-fade-leave-to { opacity: 0; }
@@ -1701,7 +1796,8 @@ const pullStage={
 .mini-song .mini-title { max-width:100%; overflow:hidden; }
 .mini-song > .track-fade { overflow:hidden; }
 .mini-song .mini-cover { flex:none; }
-.mini-cover .record { display:grid; }
+.mini-cover { display:grid; place-items:center }
+.mini-cover .record { display:grid; grid-area:1/1 }
 .mini-song .mini-title:hover { color:var(--primary); }
 .mini-title.long:hover strong { width:max-content; animation:marquee 5s ease-in-out infinite alternate; }
 @keyframes marquee { 0%,12% { transform:translateX(0) } 88%,100% { transform:translateX(var(--shift)) } }
@@ -1776,9 +1872,7 @@ const pullStage={
 .folded .mini-cover::before { content:''; position:absolute; inset:-4px; border-radius:50%;
   background:conic-gradient(var(--primary) var(--played), var(--track) 0);
   mask:radial-gradient(closest-side, transparent calc(100% - 2px), black calc(100% - 1px)); }
-@media(prefers-reduced-motion:no-preference) {
-  .listening-stage { transition:--ambient .75s ease, --ambient-edge .75s ease; }
-}
+.listening-stage { transition:--ambient .75s ease, --ambient-edge .75s ease; }
 .mini-tools { display:contents; }
 .pip-button[aria-pressed=true] { color:var(--primary); }
 .stage-buttons { display:flex; align-items:center; gap:10px; }
@@ -1786,7 +1880,7 @@ const pullStage={
 .flowing.moving::before { animation-play-state:running; }
 .listening-stage.flowing { overflow:hidden; }
 @keyframes drift { from { transform:translate(-7%,4%); } to { transform:translate(8%,-5%); } }
-@media (prefers-reduced-motion:reduce) { .flowing::before { animation:none; } }
+
 .shortcut-layer { position:fixed; inset:0; z-index:1100; background:#0005; display:grid; place-items:center; }
 .shortcut-layer section,.float-menu { background:var(--surface-raised); color:var(--text-strong); border:1px solid var(--border); border-radius:16px; box-shadow:var(--shadow-float); }
 .shortcut-layer section { width:min(92vw,360px); padding:20px 24px; max-height:90dvh; overflow:auto; }
@@ -1874,7 +1968,8 @@ const pullStage={
   .mini-actions .player-icon,.mini-tools .more { width:38px;height:42px; }
   .mini-actions .player-play { width:42px; }
   .mini-song { touch-action:pan-y; user-select:none; -webkit-touch-callout:none; }
-  .mini-inner .mini-song .mini-cover .record { display:grid; }
+  .mini-inner .mini-song .mini-cover { display:grid; place-items:center }
+.mini-cover .record { display:grid; grid-area:1/1 }
   .mini-song :is(strong,small) { max-width:100%; }
   .stage-buttons .player-icon:not(.zoom-phone) { display:none; }
   .stage-buttons .stage-exit { padding:8px 10px; }
@@ -1977,12 +2072,29 @@ const pullStage={
 @media(max-width:800px) and (prefers-reduced-motion:no-preference) {
   .mini-player:not(.folded) { transition:translate .23s ease-out,scale .23s ease-out }
   .mini-player .mini-title.long strong { width:max-content; animation:marquee 7s 1.6s ease-in-out infinite alternate }
-  .mini-arrival { animation:track-dissolve .32s ease-out }
   .mini-cover { border-radius:50%; transition:box-shadow .45s }
   .mini-player:not(.paused) .mini-cover { box-shadow:0 0 14px color-mix(in srgb,var(--primary) 38%,transparent) }
 }
 .waiting::after { content:''; position:absolute; inset:-3px; border:2px solid transparent; border-top-color:var(--primary); border-radius:50%; pointer-events:none; animation:busyRing .85s linear infinite; z-index:4 }
-.stage-art.waiting::after { width:22px; height:22px; inset:auto 10px 10px auto; background:#16161999 }
+/* Match the square sleeve, excluding the exposed part of the vinyl. */
+.stage-loader {
+  position:absolute; inset:0 auto 0 0; height:100%; aspect-ratio:1;
+  display:grid; place-items:center; pointer-events:none; z-index:4;
+  animation:loader-in .16s .12s ease-out backwards;
+}
+.stage-art:not(:has(.stage-sleeve)) .stage-loader { inset-inline:0; margin-inline:auto }
+.stage-loader::before, .stage-loader::after {
+  content:''; grid-area:1 / 1; aspect-ratio:1; box-sizing:border-box; border-radius:50%;
+}
+.stage-loader::before {
+  width:clamp(28px,20%,52px); background:rgb(14 16 22 / 62%); backdrop-filter:blur(8px);
+  border:1px solid #fff3; box-shadow:0 3px 14px #0003;
+}
+.stage-loader::after {
+  width:clamp(16px,11%,28px); border:2.5px solid #ffffff40; border-top-color:white;
+  border-right-color:white; animation:busyRing .85s linear infinite;
+}
+@keyframes loader-in { from { opacity:0; scale:.94 } }
 @keyframes busyRing { to { transform:rotate(360deg) } }
 .touch-stage.quiet-stage :is(.stage-header,.stage-footer) { opacity:0; pointer-events:none }
 .touch-stage .stage-main { touch-action:pan-y pinch-zoom }
@@ -2001,4 +2113,17 @@ const pullStage={
   .mini-player:not(.paused) .mini-cover:not(.waiting)::after { content:''; position:absolute; inset:-2px; border:1px solid var(--primary); border-radius:50%; animation:coverPulse 2.8s ease-in-out infinite alternate }
   @keyframes coverPulse { from{opacity:.18} to{opacity:.78} }
 }
+.player-play { grid-template-columns:100%; grid-template-rows:100% }
+.play-symbol { display:block; position:relative; width:44%; aspect-ratio:1; pointer-events:none }
+.play-symbol::before,.play-symbol::after {
+  content:''; position:absolute; inset:0; background:currentColor;
+  transition:clip-path .18s var(--glide);
+}
+.play-symbol::before { clip-path:polygon(20% 4%,57% 25%,57% 75%,20% 96%) }
+.play-symbol::after { clip-path:polygon(56% 24%,99% 50%,99% 50%,56% 76%) }
+.play-symbol.running::before { clip-path:polygon(15% 7%,40% 7%,40% 93%,15% 93%) }
+.play-symbol.running::after { clip-path:polygon(60% 7%,85% 7%,85% 93%,60% 93%) }
+.mini-player.mini-dock-enter-active,.mini-player.mini-dock-leave-active { transition:transform .26s var(--glide),opacity .2s }
+.mini-dock-enter-from,.mini-dock-leave-to { opacity:0; transform:translateY(24px) }
+.mini-dock-leave-active { pointer-events:none }
 </style>

@@ -2,6 +2,8 @@
 import { CaretRightOutlined, PauseOutlined, LoadingOutlined } from '@ant-design/icons-vue'
 import { paletteKey } from './utils/playerContext'
 import { setupMobileBack, useBack } from './utils/mobileBack'
+import { applyMotion, revealTheme, motionEnabled } from './utils/motion'
+import './motion.css'
 import { applyAppearance, palette, isLightPalette, oppositePalette } from './utils/appearance'
 import { createPlayerVolume, playerVolumeKey } from './utils/playerVolume'
 import { reactive, provide, computed, h, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue'
@@ -981,20 +983,18 @@ let systemThemeListener: ((event: MediaQueryListEvent) => void) | null = null
 const currentPalette = computed(() => palette(preferences.value.theme, systemDark.value))
 const darkTheme = computed(() => !isLightPalette(currentPalette.value))
 const lastDark = ref('dark')
-let themeTimer: ReturnType<typeof setTimeout>
-watch([currentPalette, () => preferences.value.color], ([mode, color], previous) => {
+const motionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+function syncMotion() { applyMotion(preferences.value.motion, !!motionMedia?.matches) }
+watch(() => preferences.value.motion, syncMotion, { immediate: true })
+onMounted(() => motionMedia?.addEventListener?.('change', syncMotion))
+onUnmounted(() => motionMedia?.removeEventListener?.('change', syncMotion))
+let themeClick: MouseEvent | undefined
+watch([currentPalette, () => preferences.value.color], ([mode]) => {
   if (!isLightPalette(mode) && mode !== 'vinyl') lastDark.value = mode
-  if (previous?.length) {
-    document.documentElement.classList.add('changing-theme')
-    clearTimeout(themeTimer)
-    themeTimer = setTimeout(() => document.documentElement.classList.remove('changing-theme'), 280)
-  }
-  applyAppearance(mode, color)
-}, { immediate: true })
-onUnmounted(() => {
-  clearTimeout(themeTimer)
-  document.documentElement.classList.remove('changing-theme')
-})
+  const paint = () => applyAppearance(currentPalette.value, preferences.value.color)
+  if (themeClick) revealTheme(themeClick, paint)
+  else paint()
+}, { immediate: true, flush: 'sync' })
 watch(consentOpen, (open) => {
   if (!open && localStorage.getItem('ct_cookie_consent')) tourAutoStart.value = true
 })
@@ -1164,18 +1164,20 @@ function showInvalidInputNotice(mode: Exclude<WorkMode, 'search' | 'toplist'>) {
   })
 }
 
-function updatePreferences(value: Preferences) {
+function updatePreferences(value: Preferences, event?: MouseEvent) {
+  themeClick = event
   preferences.value = { ...value, metaFields: [...value.metaFields] }
+  themeClick = undefined
   quality.value = value.quality
   savePreferences(preferences.value)
 }
 
-function toggleTheme() {
-  updatePreferences({ ...preferences.value, theme: oppositePalette(currentPalette.value, lastDark.value) })
+function toggleTheme(event: MouseEvent) {
+  updatePreferences({ ...preferences.value, theme: oppositePalette(currentPalette.value, lastDark.value) }, event)
 }
 
-function navigateSettings() { currentPage.value = 'settings'; window.scrollTo({ top: 0, behavior: 'smooth' }) }
-function navigateStats() { currentPage.value = 'stats'; window.scrollTo({ top: 0, behavior: 'smooth' }) }
+function navigateSettings() { currentPage.value = 'settings'; window.scrollTo({ top: 0, behavior: motionEnabled() ? 'smooth' : 'instant' }) }
+function navigateStats() { currentPage.value = 'stats'; window.scrollTo({ top: 0, behavior: motionEnabled() ? 'smooth' : 'instant' }) }
 function openCookiePreferences() { consentOpen.value = true }
 function restartTour() { tourResetKey.value += 1 }
 
@@ -1389,7 +1391,7 @@ function resetWorkbench() {
   errorMessage.value = ''
   successMessage.value = ''
   clearResults()
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  window.scrollTo({ top: 0, behavior: motionEnabled() ? 'smooth' : 'instant' })
 }
 
 const pinnedSearch=ref(false)
@@ -1406,7 +1408,7 @@ function updateBacktopVisibility() {
 }
 
 function backToTop() {
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  const reduceMotion = !motionEnabled()
   window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' })
 }
 
@@ -1796,8 +1798,8 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
   if (tasksOpen.value) taskFilter.value = '全部'
   if (touchLayout.value) tasksOpen.value = true
   let currentTrack = ''
-  const reportTransfer: ReportDownload = ({ label, percent }) => {
-    batchProgress.value = currentTrack + ' · ' + label + (percent == null ? '' : ' ' + percent + '%')
+  const reportTransfer: ReportDownload = ({ label, percent, speed }) => {
+    batchProgress.value = currentTrack + ' · ' + label + (percent == null ? '' : ' ' + percent + '%') + (speed ? ' · ' + speed : '')
   }
   const reportProgress = (track: Track, index: number, total: number) => {
     index += alreadyDone
@@ -1975,7 +1977,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
     </button>
     <MobileSheet v-if="tasksOpen" sheet-id="download-tasks" title="下载任务" done @close="tasksOpen=false">
       <div class="task-info">
-        <div class="task-filters" v-if="!isPhone">
+        <div class="task-filters" v-if="!isPhone" :style="{ '--selected': taskGroups.indexOf(taskFilter) }">
           <button v-for="(label,i) in taskGroups" :key="label" :aria-pressed="taskFilter===label" @click="taskFilter=label">{{label}} {{[allCount, runningCount, pendingCount, endedCount][i]}}</button>
         </div>
         <div class="task-stats" v-else-if="allCount">
@@ -1992,10 +1994,11 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
         <small v-if="storageFailed">浏览器存储不可用，刷新后可能无法恢复。请保持本页打开。</small>
         <small v-else>可切换站内页面或刷新当前标签页。服务器文件准备完成后保留 10 分钟。</small>
         <p v-if="!visibleSingles.length && !filteredTasks.length && !(batchDownloading && ['全部','下载中'].includes(taskFilter))">暂无符合条件的下载任务</p>
+        <TransitionGroup name="task-card" tag="div" class="task-cards">
         <article v-for="job in visibleSingles" :key="job.key">
           <strong>{{ job.track.name }} · {{ getQualityName(job.quality) }} · {{ job.zip ? 'ZIP' : '音频' }}</strong>
           <div class="task-meta">
-            <span>{{ job.state.kind === 'pending' ? '下载中' : job.state.kind === 'error' ? '待处理' : '已发起下载' }}</span>
+            <span :class="{ 'task-success': job.state.kind === 'started' }">{{ job.state.kind === 'pending' ? '下载中' : job.state.kind === 'error' ? '待处理' : '已发起下载' }}</span>
             <time>{{ taskDate.format(job.updated) }}</time>
           </div>
           <DownloadNotice :state="job.state" @retry="retrySingle(job.key)" />
@@ -2017,6 +2020,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
           </details>
           <button class="forget" @click="forgetTask(t.id)">移除记录</button>
         </article>
+        </TransitionGroup>
         <button v-if="endedCount && ['全部','已结束'].includes(taskFilter)" @click="clearFinished">清理已完成</button>
       </div>
     </MobileSheet>
@@ -2354,9 +2358,17 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
 .task-chip span,.resume-card span:first-of-type { min-width:0; flex:1; color:var(--text-2); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .task-info { display:grid; gap:12px; overflow-wrap:anywhere; padding:8px 2px }
 .task-info button { background:var(--primary-a10); border:none; color:var(--primary); min-height:44px; border-radius:12px }
-.task-info .task-filters { display:flex; gap:5px }
-.task-info .task-filters button { flex:1; background:var(--surface-muted); color:var(--text-2); min-height:36px; font-size:13px }
-.task-info .task-filters button[aria-pressed=true] { background:var(--primary-a15); color:var(--primary) }
+.task-info .task-filters { position:relative; isolation:isolate; display:grid; grid-template-columns:repeat(4,1fr); border-radius:13px; background:var(--surface-muted); padding:3px }
+.task-filters::before { content:""; position:absolute; z-index:-1; inset:3px auto 3px 3px; width:calc((100% - 6px)/4); background:var(--primary-a15); border-radius:10px; transform:translateX(calc(100% * var(--selected))); transition:transform .23s var(--glide) }
+.task-cards { position:relative; display:grid; gap:12px }
+.task-cards:empty { display:none }
+.task-card-move,.task-card-enter-active,.task-card-leave-active { transition:transform .25s var(--glide),opacity .18s }
+.task-card-enter-from { opacity:0; transform:translateY(-8px) }
+.task-card-leave-active { position:absolute; width:100%; pointer-events:none }
+.task-card-leave-to { opacity:0; transform:translateX(10px) }
+.task-success::before { content:'✓'; display:inline-block; color:var(--ktv-end,#32b789); margin-right:5px; animation:confirm-pop .34s var(--spring) }
+.task-info .task-filters button { background:transparent; color:var(--text-2); min-height:36px; font-size:13px }
+.task-info .task-filters button[aria-pressed=true] { color:var(--primary) }
 .task-info progress,.resume-card progress { display:block; width:100%; accent-color:var(--primary); height:6px }
 .resume-card img { width:52px; height:52px; border-radius:10px }
 .resume-card strong,.resume-card small { display:block; overflow:hidden; text-overflow:ellipsis; margin-bottom:4px }

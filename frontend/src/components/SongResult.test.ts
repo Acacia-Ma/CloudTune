@@ -28,6 +28,24 @@ describe('SongResult', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('animates only during an audio transfer (mobile=%s)', async mobileLayout => {
+    const wrapper = mount(SongResult, { props: { song: plainSong, mobileLayout } })
+    await wrapper.setProps({ audioState: { kind: 'pending', progress: { label: '写入元数据' } } })
+    const button = wrapper.get('.song-download')
+    expect(button.text()).toContain('下载中')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.find('.transfer-arrow').exists()).toBe(true)
+    expect(button.find('.transfer-fill').exists()).toBe(false)
+    await wrapper.setProps({ audioState: { kind: 'pending', progress: { label: '接收文件', percent: 70 } } })
+    expect(button.get('.transfer-fill').attributes('style')).toContain('scaleX(0.7)')
+    for (const kind of ['error', 'started'] as const) {
+      await wrapper.setProps({ audioState: { kind } })
+      expect(wrapper.find('.transfer-arrow').exists()).toBe(false)
+      expect(wrapper.get('.song-download').attributes('disabled')).toBeUndefined()
+    }
+    wrapper.unmount()
+  })
+
   it('opens file details on desktop for each track and keeps them folded on mobile', async () => {
     const wrapper = mount(SongResult, { props: { song: plainSong } })
     const details = () => wrapper.get<HTMLDetailsElement>('details.file-specs').element

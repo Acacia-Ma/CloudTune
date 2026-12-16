@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { motionEnabled } from '../utils/motion'
 import { touchTrack } from '../utils/touchTrack'
 import TrackMenu from './TrackMenu.vue'
 import { queueContext } from '../utils/playerContext'
@@ -106,7 +107,7 @@ async function reveal(id:string) {
   folded.value.delete(group.key)
   await nextTick()
   const row = buttons.get(id)
-  row?.scrollIntoView?.({block:'center',behavior:'smooth'})
+  row?.scrollIntoView?.({block:'center',behavior:motionEnabled()?'smooth':'instant'})
   row?.focus({preventScroll:true})
   flashed.value = [id]
   clearTimeout(timer)
@@ -152,7 +153,7 @@ function over(event: DragEvent, index: number) {
   if (!pane) return
   const bounds = pane.getBoundingClientRect()
   const edge = event.clientY - bounds.top < 44 ? -1 : bounds.bottom - event.clientY < 44 ? 1 : 0
-  if (edge) pane.scrollBy?.({top:edge * 44,behavior:'smooth'})
+  if (edge) pane.scrollBy?.({top:edge * 44,behavior:motionEnabled()?'smooth':'instant'})
 }
 function end() { from.value = position.value = -1 }
 function drop() {
