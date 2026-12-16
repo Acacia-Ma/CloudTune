@@ -29,7 +29,7 @@ def test_first_run_and_restart(tmp_path, monkeypatch, capsys):
     assert code not in capsys.readouterr().out
     assert client.get('/', follow_redirects=True).request.path == '/access/setup'
     assert client.get('/live').status_code == 204
-    assert client.get('/search').status_code == 400
+    assert client.get('/search').status_code == 401
     assert client.get('/stats').status_code == 401
     assert client.post('/access/register').status_code == 405
     data = form(client, code)

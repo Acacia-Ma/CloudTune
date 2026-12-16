@@ -115,7 +115,7 @@ describe('music API client', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('/download', expect.objectContaining({
       method: 'POST',
-      body: 'id=7&quality=lossless&meta_fields=name%2Cartist',
+      body: 'id=7&quality=lossless&meta_fields=name%2Cartist&format=task',
     }))
   })
 
@@ -129,8 +129,31 @@ describe('music API client', () => {
     await downloadSong(7, 'standard', [])
 
     expect(fetchMock).toHaveBeenCalledWith('/download', expect.objectContaining({
-      body: 'id=7&quality=standard&meta_fields=none',
+      body: 'id=7&quality=standard&meta_fields=none&format=task',
     }))
+  })
+
+  it('polls for tagged audio and reports both byte transfers', async () => {
+    const reply = (data: object, status = 200) => Response.json({ success: true, data }, { status })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ task_id: 'abc' }, 202))
+      .mockResolvedValueOnce(reply({ stage: 'downloading', received: 25, total: 100 }))
+      .mockResolvedValueOnce(reply({ stage: 'tagging' }))
+      .mockResolvedValueOnce(reply({ stage: 'ready' }))
+      .mockResolvedValueOnce(new Response('audio', { headers: { 'content-length': '5' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const report = vi.fn()
+    const file = await downloadSongWithFilename(7, 'lossless', ['artist'], report)
+    expect(file.blob.size).toBe(5)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ percent: 25 }))
+    expect(report).toHaveBeenCalledWith({ label: '写入元数据' })
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }))
+    expect(fetchMock.mock.calls.at(-1)?.[1].body).toBe('task_id=abc&action=file')
+  })
+
+  it('rejects incomplete files so the user can retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('abc', { headers: { 'content-length': '5' } })))
+    await expect(downloadSongWithFilename(7, 'lossless', [], vi.fn())).rejects.toThrow('不完整')
   })
 
   it('preserves the server filename from Content-Disposition', async () => {

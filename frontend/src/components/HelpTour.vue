@@ -86,7 +86,7 @@ const steps = computed<TourStep[]>(() => {
     if (props.resultTarget) {
       homeSteps.push({ target: props.resultTarget, title: '查看结果', description: '可在结果列表中查看详情、播放或下载。' })
     } else {
-      homeSteps.push({ target: '.submit-button', title: '开始解析', description: '提交后可在线试听、复制直链、下载音乐与歌词，也可以打包 ZIP。' })
+      homeSteps.push({ target: '.submit-button', title: '开始解析', description: '提交后可在线试听、下载音乐与歌词，也可以打包 ZIP。' })
     }
     if (props.mode === 'single') {
       homeSteps.push({ target: '.example-block', title: '示例歌曲', description: '点击示例歌曲即可一键解析，快速体验完整流程。' })

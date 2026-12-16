@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import Enum
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Callable, Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -278,6 +278,7 @@ class MusicDownloader:
         music_id: int,
         quality: str = "standard",
         meta_fields: Optional[List[str]] = None,
+        progress: Optional[Callable[[str, int, int], None]] = None,
     ) -> DownloadResult:
         """发布完整的音频；不同元数据组合各自使用独立的成品。"""
         try:
@@ -294,14 +295,20 @@ class MusicDownloader:
                     if not raw.is_file():
                         with requests.get(music_info.download_url, stream=True, timeout=30) as response:
                             response.raise_for_status()
+                            if progress:
+                                progress("downloading", 0, music_info.file_size)
                             with stage.open("wb") as stream:
                                 for chunk in response.iter_content(chunk_size=65536):
                                     stream.write(chunk)
+                                    if progress:
+                                        progress("downloading", stream.tell(), music_info.file_size)
                         size = stage.stat().st_size
                         if not size or (music_info.file_size and size != music_info.file_size):
                             raise DownloadException("音频文件不完整，请重试")
                         stage.replace(raw)
                     if not plain:
+                        if progress:
+                            progress("tagging", raw.stat().st_size, music_info.file_size)
                         shutil.copyfile(raw, stage)
                         if self._write_metadata_with_ffmpeg(stage, music_info, meta_fields):
                             stage.replace(target)

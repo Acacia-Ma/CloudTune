@@ -96,6 +96,7 @@ describe('download helpers', () => {
     expect(contents).toContain('Blue Bird.mp3')
     expect(contents).toContain('Blue Bird.lrc')
     expect(contents).toContain('歌曲信息.txt')
+    expect(contents).not.toContain('https://audio.example/')
     expect(contents).toContain('Ikimono-gakari')
   })
 })

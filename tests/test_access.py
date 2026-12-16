@@ -4,10 +4,9 @@ from backend.app import create_app
 from conftest import initialize_owner
 
 
-def test_legacy_blog_configuration_no_longer_restricts_music(monkeypatch):
+def test_legacy_blog_configuration_cannot_grant_private_access(monkeypatch):
     from contextlib import closing
     from backend.usage import connect
-    from backend import app as backend_app
 
     monkeypatch.setenv("API_ACCESS_TOKEN", "retired-test-token")
     monkeypatch.setenv("API_ALLOWED_ORIGINS", "https://old.example")
@@ -15,8 +14,6 @@ def test_legacy_blog_configuration_no_longer_restricts_music(monkeypatch):
     with app.app_context(), closing(connect()) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS origins (origin TEXT PRIMARY KEY)")
         db.execute("INSERT INTO origins VALUES ('https://old.example')")
-    monkeypatch.setattr(backend_app, "search_music", lambda *args: [{"name": "sample"}])
-    monkeypatch.setattr(backend_app.api_service, "_get_cookies", lambda: {})
     client = app.test_client()
     source = {"Origin": "https://music.example"}
     site = "https://music.example"
@@ -26,7 +23,8 @@ def test_legacy_blog_configuration_no_longer_restricts_music(monkeypatch):
         assert client.get("/stats").status_code == 401
         for headers in ({}, source, {"Origin": "https://www.acacia-ma.com"}):
             result = client.get("/Search?q=song", headers=headers)
-            assert result.status_code == 200 and result.json["data"][0]["name"] == "sample"
+            assert result.status_code == 401 and result.headers['X-Music-Login'] == 'required'
+            assert client.get('/Playlist', headers=headers).status_code == 400
         assert client.options("/search", headers=source).headers["Access-Control-Allow-Origin"] == "*"
         assert client.get("/api/info", headers={"Authorization": "Bearer retired-test-token"}).status_code == 401
         page = client.get("/access/login", base_url=site)
@@ -57,8 +55,8 @@ def test_blog_calls_and_daily_dashboard(monkeypatch):
         assert client.get("/").status_code == 302
         assert client.get("/access/?tab=external").status_code == 302
         assert client.get("/stats", headers=blog).status_code == 401
-        assert client.get("/search", headers=blog).status_code == 400  # handler received the request
-        assert client.get("/Search", headers={"Origin": "https://other.example"}).status_code == 400
+        assert client.get("/playlist", headers=blog).status_code == 400  # handler received the request
+        assert client.get("/Playlist", headers={"Origin": "https://other.example"}).status_code == 400
         monkeypatch.setattr(usage, "today", lambda: start + timedelta(days=2))
         create_app()
         assert client.get("/Song_V1", headers=blog).status_code == 400

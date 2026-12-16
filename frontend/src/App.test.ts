@@ -23,11 +23,16 @@ afterEach(() => {
   vi.useRealTimers()
   vi.clearAllMocks()
   localStorage.clear()
+  sessionStorage.clear()
   document.body.replaceChildren()
   document.documentElement.removeAttribute('data-theme')
 })
 
 describe('App music workflow', () => {
+  it('keeps single-song ZIP off by default', () => {
+    expect(DEFAULT_PREFERENCES.zipPack).toBe(false)
+  })
+
   it('retries standard only for the failed song and stops after three unavailable tracks', async () => {
     localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, quality: 'lossless' }))
     const tracks = [1,2,3,4,5,6].map(id => ({ id, name: 'Song ' + id }))
@@ -303,6 +308,34 @@ describe('App music workflow', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('uses server audio with metadata disabled (ZIP %s)', async zipPack => {
+    localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, metadata: false, zipPack }))
+    const track = { id: 7, name: 'Blue Bird' }
+    vi.mocked(searchMusic).mockResolvedValueOnce([track])
+    vi.mocked(parseSong).mockResolvedValueOnce({ ...track, ar_name: 'Artist', al_name: '', pic: '', level: 'standard',
+      url: 'https://audio.example/7.mp3', size: '4 MB', lyric: '', tlyric: '', yrc: '' })
+    vi.mocked(downloadSongWithFilename).mockResolvedValueOnce({ blob: new Blob(['audio']), filename: 'Blue Bird.mp3' })
+    vi.stubGlobal('fetch', vi.fn())
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const wrapper = mount(App)
+    try {
+      await wrapper.get('.query-input input').setValue(track.name)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      await wrapper.get('.track-title').trigger('click')
+      await flushPromises()
+      await wrapper.get('.song-download').trigger('click')
+      await flushPromises()
+      expect(downloadSongWithFilename).toHaveBeenCalledWith(7, 'standard', ['none'], expect.any(Function), expect.any(Object))
+      await vi.waitFor(() => expect(click).toHaveBeenCalledOnce())
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => url === 'https://audio.example/7.mp3')).toBe(false)
+    } finally {
+      wrapper.unmount()
+      click.mockRestore()
+    }
+  })
+
   it.each(['list', 'detail'])('keeps the audio fallback message after ZIP failure in %s', async (entry) => {
     localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, zipPack: true }))
     const track = { id: 7, name: 'Blue Bird' }
@@ -372,7 +405,7 @@ describe('App music workflow', () => {
     expect(downloadSongWithFilename).toHaveBeenCalledWith(
       'https://music.163.com/song?id=42',
       DEFAULT_PREFERENCES.quality,
-      DEFAULT_PREFERENCES.metaFields,
+      DEFAULT_PREFERENCES.metaFields, expect.any(Function), expect.any(Object),
     )
     expect(wrapper.text()).toContain('已开始下载')
   })
@@ -578,7 +611,7 @@ describe('App music workflow', () => {
     await flushPromises()
     await wrapper.get('button[aria-label="下载音频：Song Nine"]').trigger('click')
 
-    expect(downloadSongWithFilename).toHaveBeenCalledWith(9, 'hires', DEFAULT_PREFERENCES.metaFields)
+    expect(downloadSongWithFilename).toHaveBeenCalledWith(9, 'hires', DEFAULT_PREFERENCES.metaFields, expect.any(Function), expect.any(Object))
     wrapper.unmount()
   })
 
@@ -667,7 +700,7 @@ describe('App music workflow', () => {
     expect(wrapper.get('.download-specs').text()).toContain('臻音全景声')
     expect(wrapper.get('.download-specs').text()).toContain('约 79 MB')
     await wrapper.get('.song-download').trigger('click')
-    expect(downloadSongWithFilename).toHaveBeenCalledWith(9, 'vivid', DEFAULT_PREFERENCES.metaFields)
+    expect(downloadSongWithFilename).toHaveBeenCalledWith(9, 'vivid', DEFAULT_PREFERENCES.metaFields, expect.any(Function), expect.any(Object))
     await flushPromises()
     wrapper.unmount()
     canPlayType.mockRestore()
@@ -729,16 +762,75 @@ describe('App music workflow', () => {
     expect(wrapper.text()).toContain('服务暂时不可用')
   })
 
-  it('uses individual raw downloads when batch ZIP and batch metadata are disabled', async () => {
+  it('keeps a row task across navigation and resumes it on reload without saving the source URL', async () => {
+    const track = { id: 7, name: 'Blue Bird', url: 'https://private.example/song' }
+    vi.mocked(searchMusic).mockResolvedValueOnce([track])
+    vi.mocked(downloadSongWithFilename).mockImplementationOnce(async (_id, _level, _fields, report, transfer) => {
+      transfer!.token = 'pending-test'
+      report!({ label: '服务器下载音频', percent: 38 })
+      return new Promise(() => {})
+    })
+    const wrapper = mount(App)
+    await wrapper.get('.query-input input').setValue(track.name)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('[aria-label="下载音频：Blue Bird"]').trigger('click')
+    await wrapper.get('.brand-mark').trigger('click')
+    await wrapper.get('[aria-label="偏好设置"]').trigger('click')
+    await wrapper.get('.task-trigger').trigger('click')
+    expect(document.querySelector('#download-tasks')?.textContent).toContain('38%')
+    expect(sessionStorage.getItem('ct_active_downloads:local')).not.toContain('private.example')
+    wrapper.unmount()
+
+    vi.mocked(downloadSongWithFilename).mockRejectedValueOnce(new Error('下载任务已过期，请重试'))
+    const restored = mount(App)
+    await flushPromises()
+    expect(vi.mocked(downloadSongWithFilename).mock.calls.at(-1)?.[4]?.token).toBe('pending-test')
+    await restored.get('.task-trigger').trigger('click')
+    expect(document.querySelector('#download-tasks')?.textContent).toContain('下载任务已过期')
+    restored.unmount()
+  })
+
+  it('resumes only the unfinished track of a non-ZIP batch', async () => {
+    localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, batchZip: false }))
+    vi.mocked(parseCollection).mockResolvedValueOnce({ title: 'Mix', tracks: [{ id: 7, name: 'One' }, { id: 8, name: 'Two' }] })
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.mocked(downloadSongWithFilename)
+      .mockResolvedValueOnce({ blob: new Blob(['one']), filename: 'one.mp3' })
+      .mockImplementationOnce(async (_id, _level, _fields, report, transfer) => {
+        transfer!.token = 'second'
+        report!({ label: '服务器下载音频', percent: 60 })
+        return new Promise(() => {})
+      })
+    const wrapper = mount(App)
+    await wrapper.get('[data-mode="playlist"]').trigger('click')
+    await wrapper.get('.query-input input').setValue('42')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('.batch-download-button').trigger('click')
+    await wrapper.get('.selection-bar input').setValue(true)
+    await wrapper.get('.download-selected').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    vi.mocked(downloadSongWithFilename).mockResolvedValueOnce({ blob: new Blob(['two']), filename: 'two.mp3' })
+    const restored = mount(App)
+    await flushPromises()
+    expect(vi.mocked(downloadSongWithFilename).mock.calls.map(call => call[0])).toEqual([7,8,8])
+    expect(vi.mocked(downloadSongWithFilename).mock.calls.at(-1)?.[4]?.token).toBe('second')
+    expect(click).toHaveBeenCalledTimes(2)
+    expect(sessionStorage.getItem('ct_active_downloads:local')).toBeNull()
+    restored.unmount()
+    click.mockRestore()
+  })
+
+  it('uses server downloads without tags when batch ZIP and batch metadata are disabled', async () => {
     localStorage.setItem('ct_settings', JSON.stringify({ ...DEFAULT_PREFERENCES, batchZip: false, batchMeta: false }))
     vi.mocked(parseCollection).mockResolvedValue({
       title: 'Mix',
       tracks: [{ id: 7, name: 'Blue Bird', artists: 'Ikimono-gakari' }],
     })
-    vi.mocked(parseSong).mockResolvedValue({
-      id: 7, name: 'Blue Bird', ar_name: 'Ikimono-gakari', al_name: 'Album', pic: '', level: 'lossless',
-      url: 'https://audio.example/7.mp3', size: '4 MB', lyric: '', tlyric: '', yrc: '',
-    })
+    vi.mocked(downloadSongWithFilename).mockResolvedValueOnce({ blob: new Blob(['audio']), filename: 'Blue Bird.mp3' })
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     const wrapper = mount(App)
     await wrapper.get('[data-mode="playlist"]').trigger('click')
@@ -748,8 +840,9 @@ describe('App music workflow', () => {
     await wrapper.get('.selection-bar input').setValue(true)
     await wrapper.get('.download-selected').trigger('click')
 
-    expect(parseSong).toHaveBeenCalledWith('7', 'standard')
-    expect(downloadSong).not.toHaveBeenCalled()
+    await flushPromises()
+    expect(parseSong).not.toHaveBeenCalled()
+    expect(downloadSongWithFilename).toHaveBeenCalledWith(7, 'standard', ['none'], expect.any(Function), expect.any(Object))
     expect(anchorClick).toHaveBeenCalledOnce()
     anchorClick.mockRestore()
   })

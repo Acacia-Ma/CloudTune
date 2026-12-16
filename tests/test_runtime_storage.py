@@ -25,10 +25,11 @@ def test_missing_storage_pages_and_music_api(tmp_path, monkeypatch, caplog):
     assert state.status_code == 500 and state.json['error_code'] == 'service_error'
     assert state.json['request_id'] in caplog.text
     assert client.get('/live').status_code == 204
-    monkeypatch.setattr(web, 'search_music', lambda *args: [{'name': 'sample'}])
+    assert client.get('/Search?q=song').status_code == 401
+    monkeypatch.setattr(web, 'name_v1', lambda *_: {'songs': [{'name': 'sample'}]})
     monkeypatch.setattr(web.api_service, '_get_cookies', lambda: {})
-    result = client.get('/Search?q=song')
-    assert result.status_code == 200 and result.json['data'][0]['name'] == 'sample'
+    result = client.get('/Song_V1?id=7&type=name')
+    assert result.status_code == 200 and result.json['data']['songs'][0]['name'] == 'sample'
     assert result.headers['Cache-Control'] == 'private, no-store'
     assert not missing.exists()
 

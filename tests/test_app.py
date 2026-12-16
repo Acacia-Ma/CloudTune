@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from backend.app import create_app
+from conftest import owner_client
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -66,7 +67,7 @@ def test_search_keeps_legacy_json_envelope(monkeypatch):
     ])
     app = make_app()
 
-    response = app.test_client().post("/search", data={"keyword": "sample", "limit": 10})
+    response = owner_client(app).post("/search", data={"keyword": "sample", "limit": 10})
 
     assert response.status_code == 200
     body = response.get_json()
@@ -86,7 +87,7 @@ def test_song_parse_defaults_to_lossless_quality_and_keeps_extended_fields(monke
     ))
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post("/song", data={"id": "7", "type": "json"})
+    response = owner_client(make_app()).post("/song", data={"id": "7", "type": "json"})
 
     assert response.status_code == 200
     assert requested_levels == ["lossless"]
@@ -110,7 +111,7 @@ def test_song_parse_accepts_vivid_quality(monkeypatch):
     ))
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "json", "level": "vivid"}
     )
 
@@ -129,7 +130,7 @@ def test_song_route_rejects_song_title_before_upstream_detail_lookup(monkeypatch
     monkeypatch.setattr(backend_module, "name_v1", unexpected_upstream_call)
     monkeypatch.setattr(backend_module, "url_v1", unexpected_upstream_call)
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"url": "程艾影", "type": "json", "level": "vivid"}
     )
 
@@ -156,7 +157,7 @@ def test_song_parse_does_not_fallback_when_requested_quality_has_no_url(monkeypa
     monkeypatch.setattr(backend_module, "url_v1", get_url)
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "json", "level": "lossless"}
     )
 
@@ -184,7 +185,7 @@ def test_song_parse_preserves_requested_quality_preview(monkeypatch):
     monkeypatch.setattr(backend_module, "url_v1", get_url)
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "json", "level": "lossless"}
     )
 
@@ -212,7 +213,7 @@ def test_song_parse_marks_and_reports_preview_duration(monkeypatch):
     })
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "json", "level": "standard"}
     )
 
@@ -238,7 +239,7 @@ def test_song_parse_returns_error_when_upstream_rejects_quality(monkeypatch):
     monkeypatch.setattr(backend_module, "url_v1", get_url)
     monkeypatch.setattr(backend_module, "lyric_v1", lambda music_id, cookies: {})
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "json", "level": "hires"}
     )
 
@@ -258,7 +259,7 @@ def test_song_url_response_keeps_legacy_fields_for_missing_url(monkeypatch):
 
     monkeypatch.setattr(backend_module, "url_v1", get_url)
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/song", data={"id": "7", "type": "url", "level": "lossless"}
     )
 
@@ -298,7 +299,7 @@ def test_download_does_not_fallback_when_requested_quality_has_no_url(monkeypatc
         ),
     )
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/download", data={"id": "7", "quality": "lossless", "format": "json"}
     )
 
@@ -333,7 +334,7 @@ def test_download_defaults_to_lossless_quality(monkeypatch):
         ),
     )
 
-    response = make_app().test_client().post("/download", data={"id": "7", "format": "json"})
+    response = owner_client(make_app()).post("/download", data={"id": "7", "format": "json"})
 
     assert response.status_code == 200
     assert requested_levels == ["lossless"]
@@ -413,7 +414,7 @@ def test_file_download_uses_temporary_storage_and_cleans_up_after_response_close
         "FRONTEND_DIST": str(FIXTURES / "spa"),
     })
     try:
-        with app.test_client().post("/download", data={"id": "7"}, buffered=False) as response:
+        with owner_client(app).post("/download", data={"id": "7"}, buffered=False) as response:
             assert response.status_code == 200
             assert response.data == b"sample audio"
             assert (temporary_path / "Artist - Sample.mp3").is_file()
@@ -459,7 +460,7 @@ def test_download_accepts_vivid_quality(monkeypatch):
         ),
     )
 
-    response = make_app().test_client().post(
+    response = owner_client(make_app()).post(
         "/download", data={"id": "7", "quality": "vivid", "format": "json"}
     )
 
@@ -567,7 +568,7 @@ def test_legacy_routes_reject_unrecognized_links_without_network(monkeypatch):
         raise AssertionError("unexpected outbound request")
 
     monkeypatch.setattr(requests.sessions.Session, "request", unexpected)
-    client = make_app().test_client()
+    client = owner_client(make_app())
     for path in ["/Song_V1", "/Download"]:
         for value in ["https://example.org/song?id=42", "http://163cn.tv/sample"]:
             response = client.post(path, json={"id": value})
@@ -597,7 +598,7 @@ def test_legacy_error_envelope_has_safe_correlated_diagnostics(monkeypatch, capl
 
 def test_queue_duration_metadata_is_opt_in(monkeypatch):
     from backend.music_api import duration_fields
-    client = make_app().test_client()
+    client = owner_client(make_app())
     monkeypatch.setattr("backend.app.search_music", lambda *_: [
         {"id": 9, "name": "A", **duration_fields({"dt": 203400})}])
     assert client.post('/search', data={"keyword": "A"}).json['data'] == [{"id": 9, "name": "A"}]

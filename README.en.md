@@ -86,7 +86,7 @@ Hover over the quality badge for the actual quality, format, size and duration w
 - **Account settings.** Change your nickname, login email or password. Optional [SMTP settings](./DEPLOY.md#邮件服务) enable verification, invitations, password recovery and change notifications.
 - **Administration.** Review [seven days of API activity](./docs/screenshots/dashboard.jpg), [manage users](./docs/screenshots/email-users.jpg) and [filter the audit log](./docs/screenshots/audit.jpg). SQLite stores accounts and daily totals. Days follow UTC+8.
 
-**Public deployment:** The music API accepts anonymous requests, including downloads. Login protects the web app and administrative features. To restrict API access, configure client or path restrictions on your reverse proxy.
+**Public deployment** allows anonymous access to playlists (`/playlist`, `/Playlist`) and song details, lyrics and standard or exhigh audio (`/song`, `/Song_V1`). Higher quality levels, search, albums, artists, charts and downloads require login. Only the account that created a download can check its status, resume it, receive the file or confirm completion.
 
 [Sign-in](./docs/screenshots/email-login.jpg) · [Account menu](./docs/screenshots/email-menu.jpg) · [Profile](./docs/screenshots/email-profile.jpg) · [Security](./docs/screenshots/email-account.jpg) · [Recovery](./docs/screenshots/email-recover.jpg) · [Mail settings](./docs/screenshots/mail-settings.jpg) · [Mobile mail settings](./docs/screenshots/mail-settings-mobile.jpg)
 

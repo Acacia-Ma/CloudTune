@@ -1,3 +1,4 @@
+import { readParts, storePart, type Transfer } from '../utils/transferCache'
 import type {
   ApiEnvelope,
   Chart,
@@ -124,29 +125,154 @@ export interface DownloadSongFile {
   filename: string | null
 }
 
-export async function downloadSongWithFilename(id: string | number, quality: string, metaFields?: string[]): Promise<DownloadSongFile> {
+export interface DownloadProgress {
+  label: string
+  percent?: number
+}
+export type ReportDownload = (progress: DownloadProgress) => void
+
+function bytesProgress(label: string, received: number, total: number): DownloadProgress {
+  const mb = (size: number) => (size / 1048576).toFixed(1)
+  return {
+    label: label + ' · ' + mb(received) + (total ? ' / ' + mb(total) : '') + ' MB',
+    percent: total ? Math.min(100, Math.floor(100 * received / total)) : undefined,
+  }
+}
+
+async function receiveFile(response: Response, report?: ReportDownload, transfer?: Transfer, parts: Blob[] = []) {
+  if (!response.body || !report) return response.blob()
+  const offset = parts.reduce((n, part) => n + part.size, 0)
+  const total = Number(response.headers.get('X-File-Size')) || Number(response.headers.get('content-length')) || 0
+  const type = response.headers.get('content-type') || 'application/octet-stream'
+  if (offset && (!total || offset + Number(response.headers.get('content-length')) !== total)) {
+    throw new Error('续传文件长度不匹配，请重试')
+  }
+  if (transfer) Object.assign(transfer, { size: total, mime: type })
+  const reader = response.body.getReader()
+  let received = offset
+  let committed = offset
+  let lastUpdate = 0
+  let token = transfer?.token
+  let buffer: BlobPart[] = []
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (value) {
+      buffer.push(value)
+      received += value.byteLength
+    }
+    if (received > committed && (done || received - committed >= 1024 * 1024)) {
+      const part = new Blob(buffer)
+      parts.push(part)
+      buffer = []
+      if (token && !await storePart(token, committed, part)) token = undefined
+      committed = received
+    }
+    if (done) break
+    if (Date.now() - lastUpdate >= 100) {
+      report(bytesProgress('接收文件', received, total))
+      lastUpdate = Date.now()
+    }
+  }
+  if (!received || (total && received !== total)) throw new Error('文件接收不完整，请重试')
+  report(bytesProgress('接收文件', received, received))
+  return new Blob(parts, { type })
+}
+
+export async function downloadSongWithFilename(id: string | number, quality: string, metaFields?: string[],
+  report?: ReportDownload, transfer?: Transfer): Promise<DownloadSongFile> {
+  try {
+    return await transferFile(id, quality, metaFields, report, transfer)
+  } catch (error) {
+    // Chromium cancels fetch before the old document is discarded on reload.
+    // Leave its checkpoint intact until the document can actually retry.
+    if (!transfer?.requestKey || !(error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError'))) throw error
+    report?.({ label: '连接中断，正在恢复' })
+    await new Promise(resolve => setTimeout(resolve, 1500))
+    return transferFile(id, quality, metaFields, report, transfer)
+  }
+}
+
+async function transferFile(id: string | number, quality: string, metaFields?: string[],
+  report?: ReportDownload, transfer?: Transfer): Promise<DownloadSongFile> {
   const body = new URLSearchParams({ id: String(id), quality })
   if (metaFields) body.set('meta_fields', metaFields.length ? metaFields.join(',') : 'none')
-  recordLocalStat('/download')
-  return fetch(getApiPath('/download'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-    body: body.toString(),
-  }).then(async (response) => {
-    if (response.status === 401 && response.headers?.get('X-Music-Login') === 'required' && getApiPath('/download') === '/download') window.location.assign('/access/login')
+  const endpoint = transfer?.token || transfer?.requestKey ? '/download' : getApiPath('/download')
+  const asyncMode = endpoint === '/download'
+  if (asyncMode) body.set('format', 'task')
+  if (asyncMode && transfer) {
+    transfer.requestKey ??= Array.from(crypto.getRandomValues(new Uint8Array(32)),
+      n => n.toString(16).padStart(2, '0')).join('')
+    body.set('request_key', transfer.requestKey)
+  }
+
+  async function post(params: URLSearchParams) {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: params.toString(),
+    })
+    if (response.status === 401 && response.headers?.get('X-Music-Login') === 'required' && endpoint === '/download') window.location.assign('/access/login')
     if (!response.ok) {
-      const envelope: Partial<ApiEnvelope<unknown>> | null = await response.json().catch(() => null)
+      const envelope = await response.json().catch(() => null)
       throw responseError(envelope, `下载失败 (${response.status})`)
     }
-    const disposition = response.headers?.get('content-disposition') || ''
-    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
-    const quotedName = disposition.match(/filename="?([^";]+)"?/i)?.[1]
-    let filename = encodedName || quotedName || null
-    if (filename && encodedName) {
-      try { filename = decodeURIComponent(filename) } catch { /* Keep the undecoded header value. */ }
+    return response
+  }
+
+  let response: Response | undefined
+  let task_id = transfer?.token
+  let parts: Blob[] = []
+  if (!task_id) {
+    recordLocalStat('/download')
+    response = await post(body)
+    if (asyncMode && response.status === 202) {
+      task_id = (await response.json()).data.task_id
+      if (!task_id) throw new Error('未获取到下载任务')
+      if (transfer) transfer.token = task_id
     }
-    return { blob: await response.blob(), filename }
-  })
+  } else {
+    parts = await readParts(task_id)
+  }
+
+  if (task_id) {
+    const offset = parts.reduce((size, part) => size + part.size, 0)
+    if (offset && offset === transfer?.size) {
+      report?.(bytesProgress('已恢复文件', offset, offset))
+      return { blob: new Blob(parts, { type: transfer.mime }), filename: transfer.filename ?? null }
+    }
+    const deadline = Date.now() + 30 * 60_000
+    while (true) {
+      if (Date.now() > deadline) throw new Error('下载任务等待超时，请重试')
+      const status = await post(new URLSearchParams({ task_id, action: 'status' }))
+      const { data: { stage, received, total } } = await status.json()
+      if (stage === 'ready') break
+      if (stage === 'downloading') report?.(bytesProgress('服务器下载音频', received, total))
+      else if (stage === 'tagging') report?.({ label: '写入元数据' })
+      else if (stage === 'queued') report?.({ label: '等待下载' })
+      else if (stage === 'resolving') report?.({ label: '获取音源和歌词' })
+      else throw new Error('下载任务异常，请重试')
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+    report?.(offset ? bytesProgress('继续接收文件', offset, transfer?.size || 0) : { label: '接收文件' })
+    response = await post(new URLSearchParams(transfer
+      ? { task_id, action: 'read', offset: String(offset) }
+      : { task_id, action: 'file' }))
+  }
+  if (!response) throw new Error('未收到音频文件')
+  const disposition = response.headers?.get('content-disposition') || ''
+  const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  const quotedName = disposition.match(/filename="?([^";]+)"?/i)?.[1]
+  let filename = encodedName || quotedName || null
+  if (filename && encodedName) {
+    try { filename = decodeURIComponent(filename) } catch { /* Keep the undecoded header value. */ }
+  }
+  if (transfer) transfer.filename = filename
+  const blob = await receiveFile(response, report, transfer, parts)
+  if (task_id && transfer) {
+    // If this receipt is lost, server retention still bounds the file lifetime.
+    void post(new URLSearchParams({ task_id, action: 'complete' })).catch(() => {})
+  }
+  return { blob, filename }
 }
 
 export function downloadSong(id: string | number, quality: string, metaFields?: string[]): Promise<Blob> {

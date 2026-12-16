@@ -4,7 +4,7 @@ import { paletteKey } from './utils/playerContext'
 import { setupMobileBack, useBack } from './utils/mobileBack'
 import { applyAppearance, palette, isLightPalette, oppositePalette } from './utils/appearance'
 import { createPlayerVolume, playerVolumeKey } from './utils/playerVolume'
-import { provide, computed, h, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { reactive, provide, computed, h, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { Alert, Button, Card, Empty, message } from 'ant-design-vue'
 import { CustomerServiceOutlined } from '@ant-design/icons-vue'
 import SiteFooter from './components/SiteFooter.vue'
@@ -14,7 +14,7 @@ import ResultSkeleton from './components/ResultSkeleton.vue'
 import { playbackOwner } from './utils/playbackOwner'
 import { trackMenuKey, type Continuation, type RadioControls } from './utils/playerContext'
 import SongResult, { type SongQualityRequest } from './components/SongResult.vue'
-import type { DownloadState } from './components/DownloadNotice.vue'
+import DownloadNotice, { type DownloadState } from './components/DownloadNotice.vue'
 import TrackList from './components/TrackList.vue'
 import FloatingToolbar from './components/FloatingToolbar.vue'
 import SettingsView from './components/SettingsView.vue'
@@ -22,7 +22,7 @@ import StatsView from './components/StatsView.vue'
 import CookieConsentDialog from './components/CookieConsentDialog.vue'
 import HelpTour from './components/HelpTour.vue'
 import {
-  downloadSong,
+  type ReportDownload,
   downloadSongWithFilename,
   getArtist,
   getArtistRadio,
@@ -45,7 +45,9 @@ import { buildLyricFile } from './utils/lyricExport'
 import { clearLocalStats, loadLocalStats } from './utils/localStats'
 import { emptyFilters, filterResults } from './utils/resultFilter'
 import { usePhone } from './utils/usePhone'
-import { mobileLibrary, type DownloadRecord } from './utils/mobileLibrary'
+import { downloadSession, type SingleJob } from './utils/downloadSession'
+import { discardParts, type Transfer } from './utils/transferCache'
+import { mobileLibrary, metadata, type DownloadRecord } from './utils/mobileLibrary'
 import MobileSheet from './components/MobileSheet.vue'
 import { formatTime } from './utils/formatTime'
 import { getQualityName, isUnsupportedAv3a } from './utils/quality'
@@ -60,6 +62,7 @@ const props = defineProps<{ account?: { username: string; admin: boolean; histor
 const accountKey = props.account?.historyKey || props.account?.username
 const library=mobileLibrary(accountKey || 'local')
 const {heard,tasks}=library
+const { singles, batch: activeBatch, storageFailed } = downloadSession(accountKey || 'local')
 const showHeard=ref(false)
 const previousSongs=computed(()=>heard.value.filter(t=>String(t.id)!==String(active.value?.song.id)))
 const playbackKey = accountKey ? 'ct_playback:' + accountKey : ''
@@ -843,13 +846,15 @@ const downloads = ref<Record<string, DownloadState>>({})
 const downloadTimers = new Map<string, ReturnType<typeof setTimeout>>()
 onUnmounted(() => downloadTimers.forEach(clearTimeout))
 
-async function runDownload(key: string, save: () => Promise<string | void> | void) {
+async function runDownload(key: string, save: (report: ReportDownload) => Promise<string | void> | void) {
   const states = downloads.value
   if (states[key]?.kind === 'pending') return
   clearTimeout(downloadTimers.get(key))
   states[key] = { kind: 'pending' }
   try {
-    const fallback = await save()
+    const fallback = await save(progress => {
+      if (states[key]?.kind === 'pending') states[key].progress = progress
+    })
     if (states !== downloads.value) return
     if (fallback) states[key] = { kind: 'fallback', title: fallback }
     else {
@@ -895,7 +900,18 @@ const taskId=ref(0)
 const taskRest=shallowRef<Track[]>([])
 const inactiveTasks=computed(()=>tasks.value.filter(t=>!batchDownloading.value || t.id!==taskId.value))
 const incomplete=computed(()=>inactiveTasks.value.filter(t=>t.failed.length||t.rest.length).length)
-const taskCount=computed(()=>Number(batchDownloading.value)+incomplete.value)
+const runningCount = computed(() => Number(batchDownloading.value) + runningSingles.value.length)
+const pendingCount = computed(() => incomplete.value + failedSingles.value.length)
+const taskCount = computed(() => runningCount.value + pendingCount.value)
+const allCount = computed(() => inactiveTasks.value.length + Number(batchDownloading.value) + singles.value.length)
+const endedCount = computed(() => allCount.value - taskCount.value)
+const toolbarProgress = computed(() => batchDownloading.value
+  ? taskDone.value / Math.max(1, taskTotal.value)
+  : runningSingles.value.length ? (runningSingles.value[0].state.progress?.percent ?? 0) / 100 : undefined)
+function clearFinished() {
+  tasks.value = tasks.value.filter(t => (batchDownloading.value && t.id === taskId.value) || t.failed.length || t.rest.length)
+  for (const job of singles.value) if (['started','fallback'].includes(job.state.kind)) removeSingle(job.key)
+}
 const taskDate=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 function taskSummary(t:DownloadRecord){
   if(!t.total) return t.status
@@ -1023,10 +1039,8 @@ function openExample(example: typeof examples[number]) {
 
 function clearResults() {
   resultScroll=undefined
+  directKey.value = ''
   previewFailure.value=undefined
-  downloads.value = {}
-  downloadTimers.forEach(clearTimeout)
-  downloadTimers.clear()
   clearPendingSourceChange()
   tracks.value = []
   charts.value = []
@@ -1261,15 +1275,12 @@ async function submitWorkbench(value: { mode: WorkMode; query: string; quality: 
 
   try {
     if (submittedMode === 'download') {
-      const metadata = preferences.value.metadata ? preferences.value.metaFields : ['none']
-      const response = await downloadSongWithFilename(value.query, value.quality, metadata)
-      if (requestId !== requestVersion || mode.value !== 'download') return
-      const fallback = formatTrackFilename({
-        id: value.query,
-        name: value.query.replace(/^.*[\\/]/, '').slice(0, 80),
-      }, response.blob.type, preferences.value.filename)
-      saveBlob(response.blob, responseFilename(response.filename, fallback))
-      successMessage.value = '已开始下载音乐'
+      busy.value = false
+      const name = value.query.replace(/^.*[\\/]/, '').slice(0, 80) || '单曲下载'
+      const key = 'direct-' + value.query
+      directKey.value = key
+      const job = await startSingle(key, { id: value.query, name }, value.quality, false)
+      if (requestId === requestVersion && job.state.kind === 'started') successMessage.value = '已开始下载音乐'
       return
     }
     if (submittedMode === 'search') {
@@ -1567,11 +1578,13 @@ const localRecords=computed(()=>({
   search:recent.value,
   history:history.value.map(t=>[t.name,t.artist,getQualityName(t.level)].filter(Boolean).join(' · ')),
   heard:heard.value.map(t=>[t.name,t.artists].filter(Boolean).join(' · ')),
-  tasks:inactiveTasks.value.map(t=>t.title+' · '+taskSummary(t))
+  tasks:inactiveTasks.value.map(t=>t.title+' · '+taskSummary(t)).concat(
+    singles.value.filter(t => t.state.kind !== 'pending').map(t => t.track.name + ' · ' + (t.state.title || '已发起下载')))
 }))
 function clearLocal(key:'search'|'history'|'queue'|'heard'|'tasks'){
   if(key==='heard') {heard.value=[];return}
   if(key==='tasks'){
+    for (const job of singles.value) removeSingle(job.key)
     tasks.value=tasks.value.filter(t=>batchDownloading.value && t.id===taskId.value)
     if(!batchDownloading.value) dismissBatch(true)
     return
@@ -1632,66 +1645,96 @@ function saveBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-function downloadRaw(url: string, filename: string) {
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.rel = 'noopener'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-}
-
-function preferredFilename(song: Pick<SongDetails, 'id' | 'name' | 'ar_name'>, mime: string) {
-  return formatTrackFilename({ id: song.id, name: song.name, artists: song.ar_name }, mime, preferences.value.filename)
-}
-
 function responseFilename(filename: string | null, fallback: string, naming = preferences.value.filename) {
   return naming === 'server' && filename
     ? safeFilename(filename.replace(/^.*[\\/]/, ''))
     : fallback
 }
 
-async function saveSingleSong(details: SongDetails, zipPack: boolean) {
-  const metadata = preferences.value.metadata ? preferences.value.metaFields : ['none']
-  if (!preferences.value.metadata && !zipPack) {
-    const type = details.type?.toLowerCase() || 'mp3'
-    downloadRaw(details.url, preferredFilename(details, `audio/${type === 'av3a' ? 'mp4' : type}`))
-    return
-  }
-  const response = preferences.value.metadata
-    ? await downloadSongWithFilename(details.id, details.level || quality.value, metadata)
-    : await fetch(details.url).then((response) => {
-      if (!response.ok) throw new Error('音源下载失败')
-      return response.blob().then((blob) => ({ blob, filename: null }))
-    })
-  const audio = response.blob
-  if (!zipPack) {
-    saveBlob(audio, responseFilename(response.filename, preferredFilename(details, audio.type)))
-    return
-  }
-  const audioFilename = responseFilename(response.filename, preferredFilename(details, audio.type))
-  let archive: Blob
+const directKey = ref('')
+const runningSingles = computed(() => singles.value.filter(job => job.state.kind === 'pending'))
+const failedSingles = computed(() => singles.value.filter(job => job.state.kind === 'error'))
+const visibleSingles = computed(() => singles.value.filter(job => taskFilter.value === '全部' ||
+  taskFilter.value === (job.state.kind === 'pending' ? '下载中' : job.state.kind === 'error' ? '待处理' : '已结束')))
+
+function removeSingle(key: string) {
+  singles.value = singles.value.filter(job => job.key !== key || job.state.kind === 'pending')
+  if (downloads.value[key]?.kind !== 'pending') delete downloads.value[key]
+}
+
+function trimSingles() {
+  let ended = 0
+  singles.value = singles.value.filter(job => ['pending', 'error'].includes(job.state.kind) || ++ended <= 10)
+}
+
+async function startSingle(key: string, track: Track, level: string, zip: boolean, details?: SongDetails) {
+  const existing = singles.value.find(job => job.key === key)
+  if (existing?.state.kind === 'pending') return existing
+  if (existing) removeSingle(key)
+  const prefs = preferences.value
+  singles.value.unshift({
+    key, track: metadata(track), quality: level, zip, naming: prefs.filename, lyricFormat: prefs.lyricFormat,
+    fields: prefs.metadata ? [...prefs.metaFields] : ['none'], transfer: {}, updated: Date.now(),
+    state: { kind: 'pending', progress: { label: '正在创建任务' } },
+  })
+  const job = singles.value[0]
+  await executeSingle(job, details)
+  return job
+}
+
+function retrySingle(key: string) {
+  const job = singles.value.find(item => item.key === key)
+  if (job?.state.kind !== 'error') return
+  job.transfer = {}
+  job.updated = Date.now()
+  job.state = { kind: 'pending', progress: { label: '正在重试' } }
+  void executeSingle(job)
+}
+
+async function executeSingle(job: SingleJob, details?: SongDetails) {
+  const { key, track, quality: level, naming } = job
+  clearTimeout(downloadTimers.get(key))
+  downloads.value[key] = job.state
+  const report: ReportDownload = progress => { job.state.progress = progress }
   try {
-    archive = await createSingleSongArchive(details, audio, buildLyricFile(details, preferences.value.lyricFormat), preferences.value.filename, audioFilename)
-  } catch {
-    saveBlob(audio, audioFilename)
-    return `《${details.name}》ZIP 打包失败，已改为下载音频：${audioFilename}`
+    if (details && details.level !== level && !job.transfer.token) {
+      details = await parseSong(String(track.id), level)
+      if (!details.url || details.level !== level) throw new Error('所选下载音质暂不可用')
+    }
+    const response = await downloadSongWithFilename(track.id, level, job.fields, report, job.transfer)
+    const audio = response.blob
+    const filename = responseFilename(response.filename, formatTrackFilename(track, audio.type, naming), naming)
+    let fallback = ''
+    if (job.zip) {
+      report({ label: '打包 ZIP' })
+      try {
+        details ??= await parseSong(String(track.id), level)
+        const archive = await createSingleSongArchive(details, audio, buildLyricFile(details, job.lyricFormat), naming, filename)
+        saveBlob(archive, safeFilename(filename.replace(/\.[^.]+$/, '')) + '.zip')
+      } catch {
+        saveBlob(audio, filename)
+        fallback = '《' + track.name + '》ZIP 打包失败，已改为下载音频：' + filename
+      }
+    } else saveBlob(audio, filename)
+    job.state = fallback ? { kind: 'fallback', title: fallback } : { kind: 'started' }
+    downloadTimers.set(key, setTimeout(() => {
+      delete downloads.value[key]
+      downloadTimers.delete(key)
+    }, 2500))
+  } catch (error) {
+    const reason = getErrorMessage(error)
+    const failure = describeFailure(reason)
+    job.state = { kind: 'error', title: failure.title, detail: failure.detail || reason }
+  } finally {
+    downloads.value[key] = job.state
+    discardParts(job.transfer)
+    job.transfer = {}
+    trimSingles()
   }
-  saveBlob(archive, `${safeFilename(audioFilename.replace(/\.[^.]+$/, ''))}.zip`)
-  return
 }
 
 async function downloadTrack(track: Track) {
-  return runDownload('row-' + track.id, async () => {
-    const zipPack = preferences.value.zipPack
-    if (!preferences.value.metadata || zipPack) {
-      const details = await parseSong(String(track.id), quality.value)
-      return saveSingleSong(details, zipPack)
-    }
-    const response = await downloadSongWithFilename(track.id, quality.value, preferences.value.metaFields)
-    saveBlob(response.blob, responseFilename(response.filename, formatTrackFilename(track, response.blob.type, preferences.value.filename)))
-  })
+  return startSingle('row-' + track.id, track, quality.value, preferences.value.zipPack)
 }
 
 async function downloadAll(tracksToDownload: Track[], retry = false) {
@@ -1715,21 +1758,40 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
   const remaining=retry ? batchRetryTracks.value.filter(untouched) : []
   const rest=taskRest.value.filter(untouched)
   const prior=packedTracks.value.length
-  const previous=retry ? tasks.value.find(t=>t.id===taskId.value) : undefined
+  const resumed = activeBatch.value?.record.id === taskId.value ? activeBatch.value : undefined
+  const previous = resumed?.record ?? (retry ? tasks.value.find(t=>t.id===taskId.value) : undefined)
   const total=previous?.total ?? prior+remaining.length+rest.length+tracksToDownload.length
   function checkpoint(processed:number){
     library.save({id:taskId.value,title,quality:level,status:'下载中',prefs,total,
       failed:remaining.concat(failed),rest:tracksToDownload.slice(processed).concat(rest)})
+    activeBatch.value = {
+      record: tasks.value[0], selected: tracksToDownload.slice(processed).map(metadata),
+      transfers, stopping: stopAfterTrack.value,
+    }
+  }
+  const transfers = resumed?.transfers ?? reactive<Record<string, Transfer>>({})
+  function transferFor(id: Track['id']) {
+    const key = 'song-' + id
+    transfers[key] ??= {}
+    return transfers[key]
   }
   const failed: Track[] = []
   batchRetryTracks.value = []
   taskDone.value = 0
-  taskTotal.value = prefs.batchZip ? Math.min(MAX_COLLECTION_TRACKS,tracksToDownload.length) : tracksToDownload.length
+  const alreadyDone = resumed && !prefs.batchZip ? total - remaining.length - rest.length - tracksToDownload.length : 0
+  taskTotal.value = prefs.batchZip ? Math.min(MAX_COLLECTION_TRACKS,tracksToDownload.length) : alreadyDone + tracksToDownload.length
   if (tasksOpen.value) taskFilter.value = '全部'
   if (touchLayout.value) tasksOpen.value = true
+  let currentTrack = ''
+  const reportTransfer: ReportDownload = ({ label, percent }) => {
+    batchProgress.value = currentTrack + ' · ' + label + (percent == null ? '' : ' ' + percent + '%')
+  }
   const reportProgress = (track: Track, index: number, total: number) => {
+    index += alreadyDone
+    total += alreadyDone
     taskDone.value = index - 1
-    batchProgress.value = `第 ${index} / ${total} 首 · ${track.name}`
+    currentTrack = `第 ${index} / ${total} 首 · ${track.name}`
+    batchProgress.value = currentTrack
   }
   stopAfterTrack.value = false
   batchDownloading.value = true
@@ -1741,7 +1803,7 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
         tracksToDownload,
         level,
         fields,
-        (id, selectedQuality, metaFields) => downloadSongWithFilename(id, selectedQuality, metaFields),
+        (id, selectedQuality, metaFields) => downloadSongWithFilename(id, selectedQuality, metaFields, reportTransfer, transferFor(id)),
         undefined,
         prefs.filename,
         reportProgress,
@@ -1760,19 +1822,16 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
         if (stopAfterTrack.value) break
         reportProgress(track, index + 1, tracksToDownload.length)
         try {
-          if (prefs.batchMeta) {
-            const response = await downloadSongWithFilename(track.id, level, fields)
-            saveBlob(response.blob, responseFilename(response.filename, formatTrackFilename(track, response.blob.type, prefs.filename), prefs.filename))
-          } else {
-            const details = await parseSong(String(track.id), level)
-            downloadRaw(details.url, formatTrackFilename(track,'audio/mp3',prefs.filename))
-          }
+          const response = await downloadSongWithFilename(track.id, level, fields, reportTransfer, transferFor(track.id))
+          saveBlob(response.blob, responseFilename(response.filename, formatTrackFilename(track, response.blob.type, prefs.filename), prefs.filename))
           completed.push(track)
         } catch (error) { failed.push(failedDownload(track,error)) }
+        discardParts(transferFor(track.id))
+        delete transfers['song-' + track.id]
         checkpoint(index+1)
       }
       packedTracks.value = packedTracks.value.concat(completed)
-      taskDone.value = completed.length + failed.length
+      taskDone.value = alreadyDone + completed.length + failed.length
       batchProgress.value = `已发起 ${completed.length} 首歌曲下载`
 
     }
@@ -1787,6 +1846,8 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
     }
     if (stopAfterTrack.value) batchProgress.value += ' · 已停止'
     batchRetryTracks.value = remaining.concat(batchRetryTracks.value)
+    activeBatch.value = undefined
+    Object.values(transfers).forEach(discardParts)
     batchDownloading.value = false
     const processed=new Set([...packedTracks.value.slice(prior),...batchRetryTracks.value].map(t=>String(t.id)))
     taskRest.value=rest.concat(tracksToDownload.filter(t=>!processed.has(String(t.id))))
@@ -1802,16 +1863,30 @@ async function downloadAll(tracksToDownload: Track[], retry = false) {
   }
 }
 
+watch(stopAfterTrack, stopping => {
+  if (activeBatch.value) activeBatch.value.stopping = stopping
+}, { flush: 'sync' })
+
+onMounted(() => {
+  const run = activeBatch.value
+  for (const job of singles.value) {
+    if (job.state.kind === 'pending') void executeSingle(job)
+    else if (job.state.kind === 'error') downloads.value[job.key] = job.state
+  }
+  if (run && run.selected.length && !run.stopping) {
+    retryTask(run.record, run.selected)
+  } else if (run) {
+    Object.values(run.transfers).forEach(discardParts)
+    activeBatch.value = undefined
+  }
+  if (runningCount.value) message.info('已恢复下载，可在下载任务中查看进度')
+})
+
 async function downloadSongDetails(details: SongDetails, pack = preferences.value.zipPack) {
-  return runDownload('audio-' + details.id, async () => {
-    const session = detail.value
-    const requested = session?.preferred
-    if (session?.fallback && requested && requested !== details.level && String(session.song.id) === String(details.id)) {
-      details = await parseSong(String(details.id), requested)
-      if (!details.url || details.level !== requested) throw new Error('所选下载音质暂不可用')
-    }
-    return saveSingleSong(details, pack)
-  })
+  const session = detail.value
+  const level = session?.fallback && session.preferred && String(session.song.id) === String(details.id)
+    ? session.preferred : details.level || quality.value
+  return startSingle('audio-' + details.id, asTrack(details), level, pack, details)
 }
 
 provide(trackMenuKey, {
@@ -1872,21 +1947,21 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
         <h1>CloudTune</h1>
         <p>音乐工作台</p>
       </div>
-      <FloatingToolbar :progress="batchDownloading ? taskDone / Math.max(1,taskTotal) : undefined" :task-count="taskCount" @tasks="tasksOpen=true" :keep-playback="!!active" :account="account" :dark="darkTheme" :show-backtop="showBacktop && !(isPhone && song && currentPage==='home')" @help="tourOpen = true" @theme="toggleTheme" @reset="resetWorkbench" @settings="navigateSettings" @backtop="backToTop" />
+      <FloatingToolbar :progress="toolbarProgress" :task-count="taskCount" @tasks="tasksOpen=true" :keep-playback="!!active || !!runningCount" :account="account" :dark="darkTheme" :show-backtop="showBacktop && !(isPhone && song && currentPage==='home')" @help="tourOpen = true" @theme="toggleTheme" @reset="resetWorkbench" @settings="navigateSettings" @backtop="backToTop" />
     </header>
 
-    <button v-if="touchLayout && batchDownloading" class="task-chip" @click="tasksOpen=true">
-      <strong>下载中</strong><span>{{batchProgress}}</span> ›
+    <button v-if="touchLayout && runningCount" class="task-chip" @click="tasksOpen=true">
+      <strong>下载中 {{ runningCount }}</strong><span>{{ batchDownloading ? batchProgress : runningSingles[0]?.track.name }}</span> ›
     </button>
     <MobileSheet v-if="tasksOpen" sheet-id="download-tasks" title="下载任务" done @close="tasksOpen=false">
       <div class="task-info">
         <div class="task-filters" v-if="!isPhone">
-          <button v-for="(label,i) in taskGroups" :key="label" :aria-pressed="taskFilter===label" @click="taskFilter=label">{{label}} {{[inactiveTasks.length+Number(batchDownloading), Number(batchDownloading), incomplete, inactiveTasks.length-incomplete][i]}}</button>
+          <button v-for="(label,i) in taskGroups" :key="label" :aria-pressed="taskFilter===label" @click="taskFilter=label">{{label}} {{[allCount, runningCount, pendingCount, endedCount][i]}}</button>
         </div>
-        <div class="task-stats" v-else-if="tasks.length || batchDownloading">
-          <span>全部 {{inactiveTasks.length+Number(batchDownloading)}}</span>
-          <span v-if="batchDownloading">下载中 1</span>
-          <span>待处理 {{incomplete}}</span><span>已完成 {{inactiveTasks.length-incomplete}}</span>
+        <div class="task-stats" v-else-if="allCount">
+          <span>全部 {{allCount}}</span>
+          <span v-if="runningCount">下载中 {{runningCount}}</span>
+          <span>待处理 {{pendingCount}}</span><span>已结束 {{endedCount}}</span>
         </div>
         <template v-if="batchDownloading && (isPhone || ['全部','下载中'].includes(taskFilter))">
           <strong>{{taskTitle}} · {{getQualityName(taskQuality)}}</strong>
@@ -1894,8 +1969,18 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
           <progress :value="taskDone" :max="taskTotal" aria-label="已处理曲目"/>
           <button :disabled="stopAfterTrack" @click="stopAfterTrack=true">{{stopAfterTrack?'正在完成当前歌曲':'本首结束后停止'}}</button>
         </template>
-        <small>本机保留最近 10 条记录 · 下载期间请保持页面打开</small>
-        <p v-if="!filteredTasks.length && !(batchDownloading && ['全部','下载中'].includes(taskFilter))">暂无批量下载任务</p>
+        <small v-if="storageFailed">浏览器存储不可用，刷新后可能无法恢复。请保持本页打开。</small>
+        <small v-else>可切换站内页面或刷新当前标签页。服务器文件准备完成后保留 10 分钟。</small>
+        <p v-if="!visibleSingles.length && !filteredTasks.length && !(batchDownloading && ['全部','下载中'].includes(taskFilter))">暂无符合条件的下载任务</p>
+        <article v-for="job in visibleSingles" :key="job.key">
+          <strong>{{ job.track.name }} · {{ getQualityName(job.quality) }} · {{ job.zip ? 'ZIP' : '音频' }}</strong>
+          <div class="task-meta">
+            <span>{{ job.state.kind === 'pending' ? '下载中' : job.state.kind === 'error' ? '待处理' : '已发起下载' }}</span>
+            <time>{{ taskDate.format(job.updated) }}</time>
+          </div>
+          <DownloadNotice :state="job.state" @retry="retrySingle(job.key)" />
+          <button v-if="job.state.kind !== 'pending'" class="forget" @click="removeSingle(job.key)">移除记录</button>
+        </article>
         <article v-for="t in filteredTasks" :key="t.id">
           <strong>{{t.title}} · {{getQualityName(t.quality)}} · {{t.prefs.batchZip?'ZIP':'音频'}}</strong>
           <div class="task-meta"><span :class="{unfinished:t.failed.length||t.rest.length}">{{t.status==='上次下载中断'?'已中断':t.failed.length||t.rest.length?'待处理':t.prefs.batchZip?'已完成打包':'已发起下载'}}</span>
@@ -1912,7 +1997,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
           </details>
           <button class="forget" @click="forgetTask(t.id)">移除记录</button>
         </article>
-        <button v-if="inactiveTasks.length>incomplete && ['全部','已结束'].includes(taskFilter)" @click="tasks=tasks.filter(t=>(batchDownloading && t.id===taskId) || t.failed.length || t.rest.length)">清理已完成</button>
+        <button v-if="endedCount && ['全部','已结束'].includes(taskFilter)" @click="clearFinished">清理已完成</button>
       </div>
     </MobileSheet>
     <main v-show="currentPage === 'home'" id="main-content" class="page-content" :class="{ 'compact-desktop': compactDesktop }">
@@ -2024,6 +2109,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
         </component>
         </Teleport>
 
+      <DownloadNotice v-if="directKey" :state="downloads[directKey]" @retry="retrySingle(directKey)" />
       <Alert
         v-if="errorMessage"
         class="feedback-alert"
@@ -2207,7 +2293,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
 
     <main v-if="currentPage !== 'home'" class="page-content">
       <SettingsView :records="localRecords" :local-counts="{queue:Math.max(0,(active?.queue.length??0)-1)}" @clear-local="clearLocal" @about="footer?.showAbout()"
-        :keep-playback="!!active"
+        :keep-playback="!!active || !!runningCount"
         v-if="currentPage === 'settings'"
         :preferences="preferences"
         @update:preferences="updatePreferences"

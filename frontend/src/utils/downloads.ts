@@ -82,7 +82,7 @@ export async function createSingleSongArchive(
       }
     } catch { /* A cross-origin cover is optional. */ }
   }
-  const info = [`歌曲：${song.name}`, `歌手：${song.ar_name}`, `专辑：${song.al_name}`, `音源：${song.url}`].join('\n')
+  const info = [`歌曲：${song.name}`, `歌手：${song.ar_name}`, `专辑：${song.al_name}`].join('\n')
   files.push({ name: '歌曲信息.txt', data: new TextEncoder().encode(info).buffer })
   return createZip(files)
 }

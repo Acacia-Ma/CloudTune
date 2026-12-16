@@ -23,7 +23,7 @@ from typing import Dict, Any, Optional, Tuple
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 from . import usage
 from .runtime_storage import DB_HINT
-from .access import access, configure_access, guard_access, current_user
+from .access import access, configure_access, guard_access, current_user, login_required
 from flask import Flask, g, request, send_file, send_from_directory, Response
 
 try:
@@ -308,7 +308,8 @@ PATH_NAMES = {
 def before_request():
     """请求前处理"""
     # 仅统计已命名的 API 调用，跳过页面、资源及预检请求。
-    if request.path in PATH_NAMES and request.method != 'OPTIONS':
+    if request.path in PATH_NAMES and request.method != 'OPTIONS' and not (
+            request.endpoint == 'download_music_api' and 'task_id' in request.form):
         g._stat_t0 = time.time()
 
     # 记录请求信息
@@ -467,6 +468,9 @@ def health_check():
         return service_failure(e, "健康检查失败，请稍后重试")
 
 
+PUBLIC_LEVELS = ('standard', 'exhigh')
+
+
 @app.route('/song', methods=['GET', 'POST'])
 @app.route('/Song_V1', methods=['GET', 'POST'])
 def get_song_info():
@@ -476,8 +480,13 @@ def get_song_info():
         data = api_service._safe_get_request_data()
         song_ids = data.get('ids') or data.get('id')
         url = data.get('url')
-        level = data.get('level', 'lossless')
+        # guard_access validates sessions once. Anonymous blog requests need no account lookup.
+        user = g.get('account')
+        can_use_high_quality = bool(user and user['email'])
+        level = data.get('level', 'lossless' if can_use_high_quality else 'standard')
         info_type = data.get('type', 'url')
+        if not can_use_high_quality and level not in PUBLIC_LEVELS:
+            return login_required()
         
         # 参数验证
         if not song_ids and not url:
@@ -503,9 +512,17 @@ def get_song_info():
         
         cookies = api_service._get_cookies()
         
-        # 根据类型获取不同信息
-        if info_type == 'url':
+        def resolve_audio():
             result = url_v1(music_id, level, cookies)
+            # Never publish a higher tier if the upstream differs from the request.
+            if not can_use_high_quality and result and result.get('data'):
+                actual = result['data'][0].get('level')
+                if actual and actual not in PUBLIC_LEVELS:
+                    return None
+            return result
+
+        if info_type == 'url':
+            result = resolve_audio()
             if result and result.get('data') and len(result['data']) > 0:
                 song_data = result['data'][0]
                 audio_url = song_data.get('url') or ''
@@ -537,7 +554,7 @@ def get_song_info():
         elif info_type == 'json':
             # 获取完整的歌曲信息（用于前端解析）
             song_info = name_v1(music_id)
-            url_info = url_v1(music_id, level, cookies)
+            url_info = resolve_audio()
             lyric_info = lyric_v1(music_id, cookies)
             
             if not song_info or 'songs' not in song_info or not song_info['songs']:
@@ -754,6 +771,13 @@ def download_music_api():
     """下载音乐API"""
     temporary_download = None
     try:
+        user = current_user()
+        # SQLite may reuse numeric IDs after deletion. history_key identifies the account lifetime.
+        owner = (user['id'], user['history_key'])
+        if 'task_id' in request.form:
+            from .download_tasks import retrieve
+            return retrieve(owner, request.form['task_id'], request.form.get('action'), request.form.get('offset', '0'))
+
         # 获取请求参数
         data = api_service._safe_get_request_data()
         music_id = data.get('id')
@@ -773,6 +797,10 @@ def download_music_api():
         if quality not in valid_qualities:
             return APIResponse.error(f"无效的音质参数，支持: {', '.join(valid_qualities)}")
         
+        if return_format == 'task' and request.method == 'POST':
+            from .download_tasks import submit
+            return submit(owner, music_id, quality, meta_fields, api_service._extract_music_id, data.get('request_key'))
+
         # 验证返回格式
         if return_format not in ['file', 'json']:
             return APIResponse.error("返回格式只支持 'file' 或 'json'")

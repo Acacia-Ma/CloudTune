@@ -189,8 +189,19 @@ def deny(message, status):
     return jsonify(success=False, status=status, message=message), status
 
 
+PUBLIC_MUSIC = frozenset({'get_song_info', 'get_playlist'})
+ADMIN_APIS = frozenset({'request_stats', 'health_check', 'api_info'})
+
+
+def login_required():
+    response, status = deny('请先登录', 401)
+    response.headers['X-Music-Login'] = 'required'
+    return response, status
+
+
 def guard_access():
-    if request.endpoint in ('frontend_asset', 'liveness'):
+    # The blog uses both browser CORS requests and server-side requests without Origin.
+    if request.method == 'OPTIONS' or request.endpoint in ('frontend_asset', 'liveness'):
         return None
     if session.get('sid') and request.endpoint not in (
             'access.center', 'access.change_password', 'access.logout', 'access.access_state'):
@@ -199,7 +210,7 @@ def guard_access():
                 'access.bind_email', 'access.send_email_code'):
             if request.endpoint in ('index', 'access.login'):
                 return redirect(url_for('access.center', tab='account'))
-            if request.blueprint == 'access' or request.endpoint in ('request_stats', 'health_check', 'api_info'):
+            if request.endpoint not in PUBLIC_MUSIC:
                 return deny('请先绑定登录邮箱', 403)
         if user and user['temporary_until']:
             if request.endpoint in ('index', 'access.login', 'access.closed_registration'):
@@ -211,16 +222,17 @@ def guard_access():
         if not current_user():
             return redirect(url_for('access.login'))
         return None
-    if request.method != 'OPTIONS' and request.endpoint in ('request_stats', 'health_check', 'api_info'):
-        if not current_user():
-            response, status = deny('请先登录', 401)
-            response.headers['X-Music-Login'] = 'required'
-            return response, status
-        if not current_user()['admin']:
-            return deny('需要管理员权限', 403)
-        source = request.headers.get('Origin')
-        if source and (not origin_of(source) or urlsplit(source).netloc.lower() != request.host.lower()):
-            return deny('网页登录仅用于本站调用', 403)
+    if request.endpoint in PUBLIC_MUSIC:
+        # Song quality is checked after parsing the legacy form/JSON parameters.
+        return None
+    user = g.get('account')
+    if not user:
+        return login_required()
+    if request.endpoint in ADMIN_APIS and not user['admin']:
+        return deny('需要管理员权限', 403)
+    source = request.headers.get('Origin')
+    if source and (not origin_of(source) or urlsplit(source).netloc.lower() != request.host.lower()):
+        return deny('网页登录仅用于本站调用', 403)
     return None
 
 
