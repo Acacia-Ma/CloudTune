@@ -257,6 +257,44 @@ body, #app { min-height: 100vh; min-height: 100dvh; }
 .ant-tag-cyan { border-color: color-mix(in srgb, var(--accent-green) 22%, transparent); color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 7%, transparent); }
 .ant-empty-description, .ant-spin-text { color: var(--text-2); }
 
+:is(.quality-menu, .settings-menu).ant-select-dropdown {
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-drop);
+}
+
+:is(.quality-menu, .settings-menu) .ant-select-item-option {
+  min-height: 36px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+:is(.quality-menu, .settings-menu) .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  color: var(--text-strong);
+  background: var(--surface-muted);
+}
+
+:is(.quality-menu, .settings-menu) .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  color: var(--text-strong);
+  background: var(--primary-a10);
+  font-weight: 650;
+}
+
+:is(.quality-menu, .settings-menu) .ant-select-item-option-selected.ant-select-item-option-active {
+  background: var(--primary-a15);
+}
+
+.settings-menu .ant-select-item-option-selected::after { content:'✓'; margin-left:8px; color:var(--primary); }
+@media (pointer:coarse) {
+  .settings-menu .ant-select-item-option { min-height:44px; }
+}
+
 .ant-message .ant-message-notice-content {
   border: 1px solid var(--border);
   color: var(--text-strong);

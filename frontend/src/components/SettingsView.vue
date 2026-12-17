@@ -187,7 +187,7 @@ useBack(()=>!!page.value,()=>visit(''),40)
       </div>
       <div class="settings-row">
         <span>界面动效<small>主题水波、页面切换与播放器动画</small></span>
-        <Select aria-label="界面动效" class="settings-select" :value="preferences.motion || 'system'"
+        <Select aria-label="界面动效" class="settings-select" popup-class-name="settings-menu" :value="preferences.motion || 'system'"
           :options="[{value:'system',label:'跟随系统'},{value:'full',label:'完整动效'},
             {value:'simple',label:'简约动效'},{value:'off',label:'关闭动效'}]"
           @change="update({ motion: $event as Preferences['motion'] })" />
@@ -214,7 +214,7 @@ useBack(()=>!!page.value,()=>visit(''),40)
       <div class="settings-row">
         <label for="filename-format">文件命名格式</label>
         <div class="filename-control">
-          <Select id="filename-format" class="settings-select" aria-label="文件命名格式" popup-class-name="filename-menu"
+          <Select id="filename-format" class="settings-select" aria-label="文件命名格式" popup-class-name="filename-menu settings-menu"
             :value="preferences.filename" :options="filenameOptions" @update:value="update({ filename: String($event) })" />
           <small class="filename-preview" aria-live="polite">示例：<code>{{ filenamePreview }}</code></small>
         </div>
@@ -286,14 +286,14 @@ useBack(()=>!!page.value,()=>visit(''),40)
         </div>
       </div>
       <div class="settings-row"><span>单曲与搜索续播<small>下次开始播放新队列时生效，歌单和专辑保持原顺序</small></span>
-        <Select aria-label="续播方式" style="width: 168px" :value="preferences.continuation" :options="[
+        <Select aria-label="续播方式" class="settings-select" popup-class-name="settings-menu" :value="preferences.continuation" :options="[
           { value: 'artist', label: '同歌手热门歌曲' }, { value: 'results', label: '搜索结果顺序' }, { value: 'off', label: '播完当前歌曲停止' }
         ]" @change="update({ continuation: $event as Preferences['continuation'] })" />
       </div>
       <label class="settings-row"><span>自动补充队列<small>仅同歌手续播，剩余 3 首时补充未播放的歌曲</small></span><Switch :checked="preferences.extendRadio" @change="update({ extendRadio: $event as boolean })" /></label>
       <label class="settings-row"><span>下一首预解析<small>播放结束前 18 秒获取下一首的播放地址</small></span><Switch :checked="preferences.prefetchNext" @change="update({ prefetchNext: $event as boolean })" /></label>
       <div class="settings-row"><span>沉浸播放背景</span>
-        <Select aria-label="沉浸播放背景" style="width:168px" :value="preferences.backdrop" :options="[
+        <Select aria-label="沉浸播放背景" class="settings-select" popup-class-name="settings-menu" :value="preferences.backdrop" :options="[
           { value:'flow', label:'柔和流光' }, { value:'cover', label:'静态封面氛围' }, { value:'theme', label:'跟随界面主题' }, { value:'plain', label:'纯色背景' }
         ]" @change="update({ backdrop: $event as Preferences['backdrop'] })" />
       </div>
@@ -348,6 +348,12 @@ useBack(()=>!!page.value,()=>visit(''),40)
 .settings-group h3 { margin: 0 0 8px; padding-bottom: 13px; border-bottom: 1px solid var(--border-2); color: var(--text-strong); font-size: 16px; font-weight: 700; }
 .settings-row { display: flex; min-height: 48px; align-items: center; justify-content: space-between; gap: 20px; padding: 6px 2px; color: var(--text); font-size: 13px; }
 .settings-group .settings-row + .settings-row { border-top: 1px solid var(--border-2); }
+.settings-row > span > small { display:block; margin-top:3px; color:var(--text-2); font-size:12px; line-height:1.5; }
+.settings-row .settings-select { color:var(--text-strong); }
+.settings-select { flex-shrink:0; width:168px; }
+.settings-select :deep(.ant-select-selection-item) { color:var(--text-strong); font-weight:500; }
+.settings-select :deep(.ant-select-arrow) { color:var(--text-2); }
+.settings-select:is(:hover,.ant-select-focused,.ant-select-open) :deep(.ant-select-selector) { border-color:var(--primary) !important; box-shadow:0 0 0 3px var(--primary-a10); }
 .settings-quality { --quality-select-height: 38px; }
 .filename-control { display: grid; gap: 5px; min-width: 0; }
 .filename-control .settings-select { width: 100%; }

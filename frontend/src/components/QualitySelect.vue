@@ -110,39 +110,6 @@ function selectQuality(value: unknown) {
 </style>
 
 <style>
-.quality-menu.ant-select-dropdown {
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-drop);
-}
-
-.quality-menu .ant-select-item-option {
-  min-height: 36px;
-  align-items: center;
-  padding: 7px 10px;
-  border-radius: 6px;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.quality-menu .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
-  color: var(--text-strong);
-  background: var(--surface-muted);
-}
-
-.quality-menu .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
-  color: var(--text-strong);
-  background: var(--primary-a10);
-  font-weight: 650;
-}
-
-.quality-menu .ant-select-item-option-selected.ant-select-item-option-active {
-  background: var(--primary-a15);
-}
-
 .quality-menu .quality-option {
   display: flex;
   align-items: center;
