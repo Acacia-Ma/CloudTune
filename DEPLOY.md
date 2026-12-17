@@ -29,7 +29,7 @@ docker compose ps
 docker compose logs -f cloudtune
 ```
 
-Compose mounts `cookie.txt` at `/app/cookie.txt` and persists downloaded files in `./downloads` at `/app/downloads`. Both stay outside the image and survive container replacement. If the registry requires authentication, sign in to `docker.cnb.cool` on the server with a CNB account and access token before pulling; do not store the token in this repository.
+Compose mounts `cookie.txt` at `/app/cookie.txt` and mounts the download workspace from `./downloads` at `/app/downloads`. Both mounts survive container replacement. In-memory tasks do not. The server removes temporary files after receipt or expiry. If the registry requires authentication, sign in to `docker.cnb.cool` on the server with a CNB account and access token before pulling; do not store the token in this repository.
 
 The service binds to host loopback at `127.0.0.1:5000` by default. Check `http://127.0.0.1:5000/live` from the server (HTTP 204). Detailed `/health` requires an administrator session. Direct access is local-only. For public use, put a TLS-terminating reverse proxy in front of the service and configure its upstream as `http://127.0.0.1:5000`; do not expose port 5000 directly to the internet. The workbench requires login; music API routes accept direct calls. To use another local host port, change the left host-port value while retaining the `127.0.0.1` bind address.
 
@@ -95,10 +95,18 @@ docker compose exec cloudtune cat /app/data/setup-code
 - 会话在服务器端记录，有效期 12 小时。退出会注销当前会话，修改密码会注销该账号所有旧会话。公网 HTTPS 部署设置 ACCESS_COOKIE_SECURE=true，本地 HTTP 使用 false。
 - 匿名播放保留 `/Song_V1` 和 `/song` 的歌曲信息、歌词、`standard`、`exhigh`，未指定音质时默认 `standard`。歌单可用 `/Playlist` 或 `/playlist`。保留 GET、POST、表单、JSON 和跨域预检，博客后端无需发送 Origin 或登录凭据。匿名解析仍会返回可播放的音源地址。
 - 其他音乐业务接口包括新旧下载路径均要求工作台登录，未登录返回 HTTP 401 和 `X-Music-Login: required`。私有接口收到 Origin 时校验主机，反代请保留原始 Host（含非默认端口）。统计、详细健康信息和 API 服务信息仅管理员可访问。
-- 下载任务关联创建账号，重新登录同一账号可在任务有效期内继续领取。其他账号（包括管理员）查询、领取、续传或确认清理该任务时得到与过期任务相同的 410。旧客户端同步下载也需登录。升级前请让执行中的任务结束，重启会清空内存任务。
+- 单曲、批量、ZIP 和旧版同步音频下载默认仅管理员可用。新旧普通账号都需要管理员在「设置中心 → [用户管理](./docs/screenshots/permissions.jpg) → •••」中开通歌曲下载。撤销后，下次请求即重新校验权限，刷新工作台后隐藏相关入口。已登录但未授权返回 HTTP 403。
+- 下载任务只属于创建账号。重新登录原账号并保有下载权限时，可在有效期内继续领取。已获授权的其他账号（含管理员）访问他人的任务与访问过期任务一样返回 HTTP 410。
 - 设置中心的每日调用按 UTC+8 汇总在数据卷 ./data/.usage.sqlite3，服务重启后继续累计。首次启用前的日期显示「未采集」。
 - 升级时请同时更新 Compose，挂载 ./data:/app/data 并设置 DATA_DIR=/app/data。停止旧服务再启动新版；首次启动会复制旧 downloads/.usage.sqlite3（包括账号及统计），已有目标数据库优先。确认账号和统计正常后将旧库移到私有备份位置，避免以后误恢复过期密码。迁移后请在停服时备份 data 目录及 cookie.txt；回滚旧版前应把最新数据库恢复到旧版使用的位置。
 - 反向代理应保留对外 Host（含非默认端口）。生产版 Flask 同时提供页面和 API，容器健康检查同时验证 /live 和账号数据库。当前 Compose 为单 worker；默认会话签名密钥在进程重启时轮换。
+
+### 下载任务与带宽
+
+- 保持单个 Gunicorn 工作进程。最多同时处理 2 首，含排队、处理和待领取在内最多 12 个任务。升级前先等传输结束，重启会清空内存任务，即使挂载了 `./downloads/` 也要重新提交。
+- 浏览器确认收齐后通知服务端清理成品。未确认时，准备完成或最后一次传输结束后保留 10 分钟。批量 ZIP 在浏览器中组装。
+- 「服务器下载音频」显示音源到服务器的速度。「接收文件」显示浏览器收取成品的速度。排查后者时，对照同一时段的服务器出口流量、反向代理和 CDN 限速配置。多位用户共享出口，单次读数无法确定瓶颈。
+- 反代需保留 `POST /download` 的请求体和会话 Cookie，避免缓存任务响应。给大文件传输预留足够时间。
 
 ### 宝塔权限与健康检查
 
