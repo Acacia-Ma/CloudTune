@@ -436,17 +436,22 @@ describe('App music workflow', () => {
     await wrapper.get('form').trigger('submit')
 
     expect(wrapper.get('.search-loading-state').attributes('aria-busy')).toBe('true')
+    expect(wrapper.get('.submit-button').text()).toContain('搜索中')
     expect(wrapper.find('.skeleton-track-row').exists()).toBe(false)
     wrapper.unmount()
   })
 
   it('shows the result skeleton while parsing instead of a left-aligned spinner', async () => {
+    vi.useFakeTimers()
     vi.mocked(parseSong).mockReturnValue(new Promise(() => {}))
     const wrapper = mount(App)
 
     await wrapper.get('input[aria-label="搜索或解析内容"]').setValue('123')
     await wrapper.get('form').trigger('submit')
 
+    expect(wrapper.get('.result-skeleton').attributes('hidden')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(120)
+    expect(wrapper.get('.result-skeleton').attributes('hidden')).toBeUndefined()
     expect(wrapper.get('.result-skeleton').attributes('aria-busy')).toBe('true')
     expect(wrapper.find('.ant-spin').exists()).toBe(false)
     wrapper.unmount()
@@ -568,6 +573,33 @@ describe('App music workflow', () => {
     await flushPromises()
     expect(wrapper.get('.settings-view').classes()).toContain('tour-spotlight')
     wrapper.unmount()
+  })
+
+  it('previews the selected track instead of searching again, and cancels on a mode change', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchMusic).mockResolvedValue([{ id:7, name:'朵', artists:'赵雷', album:'无法长大', picUrl:'/cover.jpg' }])
+    vi.mocked(parseSong).mockReturnValue(new Promise(() => {}))
+    const wrapper = mount(App)
+    try {
+      await wrapper.get('.query-input input').setValue('朵')
+      await wrapper.get('form').trigger('submit')
+      await wrapper.get('#track-title-7').trigger('click')
+      expect(wrapper.find('.search-loading-state').exists()).toBe(false)
+      expect(wrapper.get('.submit-button').text()).toContain('解析中')
+      expect(wrapper.find('.song-loading').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(120)
+      const card = wrapper.get('.song-loading')
+      expect(card.text()).toContain('赵雷 · 无法长大')
+      expect(card.text()).toContain('正在解析标准音质')
+      expect(card.get('.loading-sleeve').attributes('src')).toBe('/cover.jpg')
+      expect(card.find('.vinyl-disc').exists()).toBe(true)
+      expect(card.find('audio').exists()).toBe(false)
+      expect(searchMusic).toHaveBeenCalledTimes(1)
+      expect(parseSong).toHaveBeenCalledWith('7', 'standard')
+      await wrapper.get('[data-mode="album"]').trigger('click')
+      expect(wrapper.find('.song-loading').exists()).toBe(false)
+      expect(wrapper.find('.search-loading-state').exists()).toBe(false)
+    } finally { wrapper.unmount() }
   })
 
   it('shows search results and loads a selected song', async () => {

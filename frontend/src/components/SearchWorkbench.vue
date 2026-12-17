@@ -2,6 +2,7 @@
 import { useDownloadPermission } from '../utils/downloadPermission'
 const canDownload = useDownloadPermission()
 import MobileSheet from './MobileSheet.vue'
+import { motionEnabled } from '../utils/motion'
 import { usePhone } from '../utils/usePhone'
 import { computed, ref, useId, watch, nextTick } from 'vue'
 import { CloseOutlined, SearchOutlined, LinkOutlined, UnorderedListOutlined } from '@ant-design/icons-vue'
@@ -18,6 +19,7 @@ const props = withDefaults(defineProps<{
   query: string
   quality: string
   busy: boolean
+  searching?: boolean
   toplistsLoading?: boolean
   songSelected?: boolean
   changingQuality?: boolean
@@ -59,6 +61,7 @@ const copy = computed(() => props.smart ? {
   title: '搜索或解析音乐', hint: '', placeholder: '输入歌名、歌手、网易云分享链接或 ID',
   button: numeric.value ? '解析 ID' : '搜索 / 解析',
 } : metadata[props.mode])
+const buttonLabel = computed(() => props.busy ? (props.searching ? '搜索中…' : '解析中…') : copy.value.button)
 const searchShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 function changeMode(e:Event) {
   const value = (e.target as HTMLSelectElement).value
@@ -115,6 +118,49 @@ function submit() {
 }
 const phone=usePhone()
 const more=ref(false)
+const menu = ref<HTMLElement>()
+const pill = ref<HTMLElement>()
+let slide: Animation | undefined
+function positionPill(animate = false) {
+  const marker = pill.value
+  const button = menu.value?.querySelector<HTMLElement>('.mode-option.active')
+  if (!marker || !button?.offsetWidth) return
+  const before = marker.getBoundingClientRect()
+  slide?.cancel()
+  marker.style.left = button.offsetLeft + 'px'
+  marker.style.top = button.offsetTop + 'px'
+  marker.style.width = button.offsetWidth + 'px'
+  marker.style.height = button.offsetHeight + 'px'
+  const after = marker.getBoundingClientRect()
+  if (!animate || !motionEnabled() || !before.width || !marker.animate) return
+  // Cross-row movement would sweep over unrelated controls on narrow screens.
+  const sameRow = Math.abs(after.top - before.top) < 3
+  slide = marker.animate(sameRow ? [
+    { transform:'translateX(' + (before.left - after.left) + 'px) scaleX(' + before.width / after.width + ')' },
+    { transform:'translateX(0) scaleX(1)' },
+  ] : [{ opacity:.35, scale:.92 }, { opacity:1, scale:1 }],
+  { duration:sameRow ? 285 : 165, easing:'cubic-bezier(.22,.78,.24,1)' })
+}
+watch(menu, (nav, _, cleanup) => {
+  if (!nav || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(() => positionPill())
+  observer.observe(nav)
+  nav.querySelectorAll('.mode-option').forEach(el => observer.observe(el))
+  positionPill()
+  cleanup(() => { observer.disconnect(); slide?.cancel() })
+}, { flush:'post' })
+watch([() => props.mode, () => props.smart, phone], () => positionPill(true), { flush:'post' })
+
+const form = ref<HTMLFormElement>()
+function feedback(ok: boolean) {
+  if (!motionEnabled()) return
+  const field = form.value?.querySelector('.query-input')
+  field?.animate?.(ok ? [
+    { boxShadow:'0 0 0 4px var(--primary-a15)' }, { boxShadow:'0 0 0 0 transparent' },
+  ] : [{ translate:'0' }, { translate:'-3px' }, { translate:'3px' }, { translate:'0' }],
+  { duration:ok ? 340 : 205, easing:'ease-out' })
+}
+defineExpose({ feedback })
 const focused=ref(false)
 const choice=ref(-1)
 const recentId=useId()
@@ -154,7 +200,8 @@ function repeatSearch(query:string) {
       <p v-if="copy.hint" class="mode-hint">{{ copy.hint }}</p>
       <span class="studio-art" aria-hidden="true"><i></i></span>
     </div>
-    <nav v-if="!compact" class="mode-switch mode-menu" aria-label="解析类型">
+    <nav ref="menu" v-if="!compact" class="mode-switch mode-menu" aria-label="解析类型">
+      <span ref="pill" class="mode-pill" aria-hidden="true"></span>
       <Button type="text" class="mode-option" :class="{ active: smart }" :aria-pressed="Boolean(smart)" @click="emit('automatic')">智能输入</Button>
       <Button v-for="item in visibleModes" :key="item.value" type="text" class="mode-option"
         :class="{ active: !smart && mode === item.value }" :data-mode="item.value" :aria-pressed="!smart && mode === item.value"
@@ -167,7 +214,7 @@ function repeatSearch(query:string) {
     <label v-if="smart && numeric" class="id-choice">ID 类型
       <select v-model="idMode"><option value="single">单曲</option><option value="playlist">歌单</option><option value="album">专辑</option><option value="artist">歌手</option></select>
     </label>
-    <form class="query-form" @focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (focused=false)" @submit.prevent="focused=false;submit()">
+    <form ref="form" class="query-form" @focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (focused=false)" @submit.prevent="focused=false;submit()">
       <Input v-if="mode !== 'toplist'" class="query-field query-input input-field" @focus="focused=true" @click="focused=true" @keydown="recentKeys" :aria-activedescendant="suggesting && choice>=0?recentId+'-'+choice:undefined" @input="focused=true" @paste="pasteShare" :value="query"
         :placeholder="copy.placeholder" :disabled="busy" aria-label="搜索或解析内容"
         @update:value="emit('update:query', $event)">
@@ -177,9 +224,11 @@ function repeatSearch(query:string) {
           <UnorderedListOutlined v-else class="query-icon" />
         </template>
         <template #suffix>
-          <Button v-if="query" type="text" class="clear-query" aria-label="清空输入" title="清空输入" @mousedown.prevent @click="emit('update:query', '')"><CloseOutlined /></Button>
-          <button v-else-if="phone && !busy" class="paste-share" type="button" :disabled="reading" @mousedown.prevent @click="pasteClipboard">{{reading?'读取中':'粘贴'}}</button>
-          <kbd v-else-if="!busy" aria-hidden="true" class="search-shortcut">{{ searchShortcut }}</kbd>
+          <Transition name="clear-icon">
+            <Button v-if="query" type="text" class="clear-query" aria-label="清空输入" title="清空输入" @mousedown.prevent @click="emit('update:query', '')"><CloseOutlined /></Button>
+          </Transition>
+          <button v-if="!query && phone && !busy" class="paste-share" type="button" :disabled="reading" @mousedown.prevent @click="pasteClipboard">{{reading?'读取中':'粘贴'}}</button>
+          <kbd v-else-if="!query && !busy" aria-hidden="true" class="search-shortcut">{{ searchShortcut }}</kbd>
         </template>
       </Input>
       <div class="recent-search" v-if="suggesting" @mousedown.prevent>
@@ -197,10 +246,10 @@ function repeatSearch(query:string) {
         <label :for="qualityInputId">解析音质</label>
         <QualitySelect :input-id="qualityInputId" :value="quality" :disabled="busy" :loading="changingQuality" @update:value="emit('update:quality', $event)" />
       </div>
-      <Button v-if="mode !== 'toplist'" class="submit-button" :aria-label="compact ? copy.button : undefined" type="primary" html-type="submit" :aria-busy="busy" :disabled="busy || !query.trim()">
+      <Button v-if="mode !== 'toplist'" class="submit-button" :aria-label="compact ? buttonLabel : undefined" type="primary" html-type="submit" :aria-busy="busy" :disabled="busy || !query.trim()">
         <span v-if="busy" class="submit-spinner" aria-hidden="true"></span>
         <SearchOutlined v-else-if="compact || mode === 'search'" />
-        <span>{{ busy ? '解析中…' : copy.button }}</span>
+        <span>{{ buttonLabel }}</span>
       </Button>
     </form>
 
@@ -210,6 +259,18 @@ function repeatSearch(query:string) {
 </template>
 
 <style scoped>
+.mode-menu { position:relative; isolation:isolate }
+.mode-pill {
+  position:absolute; pointer-events:none; border-radius:20px; transform-origin:left center;
+  background:var(--primary-button); box-shadow:inset 0 -2px 0 rgb(0 0 0 / 18%);
+}
+.mode-menu:has(.mode-pill[style]) .mode-option.ant-btn.active { background:transparent; box-shadow:none }
+.clear-icon-enter-active,.clear-icon-leave-active { transition:scale .16s var(--glide),opacity .14s }
+.clear-icon-leave-active { position:absolute; pointer-events:none }
+.clear-icon-enter-from,.clear-icon-leave-to { scale:.7; opacity:0 }
+.query-form .query-input:focus-within { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-a10),0 3px 15px var(--primary-a06) }
+.query-input:focus-within .query-icon { color:var(--primary) }
+
 @media(min-width:801px) {
   .query-form { position:relative }
   .recent-search { position:absolute; z-index:25; grid-column:2; top:calc(100% + 6px); inset-inline:0; display:grid; padding:10px; max-height:min(340px,45vh); overflow:auto; overscroll-behavior:contain; border:1px solid var(--border); border-radius:14px; background:var(--surface-raised); box-shadow:var(--shadow-float) }

@@ -34,9 +34,13 @@ afterAll(() => Object.defineProperty(HTMLMediaElement.prototype, 'pause', {
 
 describe('AudioPlayer', () => {
   it('exchanges records for tracks sharing a cover but keeps the record on a source refresh', async () => {
+    const image = new Image()
+    vi.spyOn(window, 'Image').mockImplementation(() => image)
     const track = (id: number, url: string) => ({ ...song(id, url), pic: '/album.jpg' })
     const wrapper = mount(AudioPlayer, { props: { song: track(1, '/one'), queue } })
     try {
+      image.dispatchEvent(new Event('load'))
+      await flushPromises()
       const sleeve = wrapper.get('.detail-sleeve').element
       const record = wrapper.get('.record-stage .record').element
       await wrapper.setProps({ song: track(1, '/renewed') })
@@ -45,6 +49,64 @@ describe('AudioPlayer', () => {
       await wrapper.setProps({ song: track(2, '/two') })
       expect(wrapper.get('.detail-sleeve').element).not.toBe(sleeve)
       expect(wrapper.get('.record-stage .record').element).not.toBe(record)
+    } finally { wrapper.unmount() }
+  })
+
+  it('follows the transport direction across queue boundaries and shortens rapid swaps', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(AudioPlayer, { props: { song: song(1, '/one'), queue } })
+    try {
+      const stage = wrapper.get('.record-stage').element as HTMLElement
+      const steps = wrapper.findAll('.step-button')
+      await steps[0].trigger('click')
+      await wrapper.setProps({ song: song(2, '/two') })
+      expect(stage.style.getPropertyValue('--step')).toBe('-1')
+      expect(stage.style.getPropertyValue('--exchange')).toBe('740ms')
+      await steps[1].trigger('click')
+      await wrapper.setProps({ song: song(1, '/one') })
+      expect(stage.style.getPropertyValue('--step')).toBe('1')
+      expect(stage.style.getPropertyValue('--exchange')).toBe('285ms')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the previous sleeve until the latest track loads and ignores late callbacks', async () => {
+    vi.useFakeTimers()
+    const image = new Image()
+    vi.spyOn(window, 'Image').mockImplementation(() => image)
+    const track = (id: number) => ({ ...song(id, '/audio'), pic:'/' + id + '.jpg' })
+    const wrapper = mount(AudioPlayer, { props: { song:track(1), queue } })
+    try {
+      image.dispatchEvent(new Event('load'))
+      await wrapper.setProps({ song:track(2) })
+      const stale = image.onload!
+      await vi.advanceTimersByTimeAsync(900)
+      expect(wrapper.get('.detail-sleeve').attributes('src')).toBe('/1.jpg')
+      await wrapper.setProps({ song:track(3) })
+      image.dispatchEvent(new Event('load'))
+      stale.call(image, new Event('load'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.detail-sleeve').attributes('src')).toBe('/3.jpg')
+      expect(wrapper.get('.record-stage .rotor img').attributes('src')).toBe('/3.jpg')
+    } finally { wrapper.unmount() }
+  })
+
+  it('tries alternate sized album covers and keeps a square sleeve on failure', async () => {
+    const image = new Image()
+    vi.spyOn(window, 'Image').mockImplementation(() => image)
+    const track = { ...song(1, '/one'), pic:'http://p3.music.126.net/abc/1.jpg' }
+    const wrapper = mount(AudioPlayer, { props:{ song:track, queue } })
+    try {
+      expect(image.src).toBe('https://p3.music.126.net/abc/1.jpg?param=800y800')
+      image.dispatchEvent(new Event('error'))
+      expect(image.src).toBe('https://p4.music.126.net/abc/1.jpg?param=800y800')
+      image.dispatchEvent(new Event('load'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.detail-sleeve').attributes('src')).toBe(image.src)
+      await wrapper.setProps({ song:{ ...track, id:2, pic:'/missing.jpg' } })
+      image.dispatchEvent(new Event('error'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.detail-sleeve').attributes('src')).toBe('/assets/album-sleeve.svg')
+      expect(wrapper.get('.record-stage .rotor img').attributes('src')).toBe('/assets/album-sleeve.svg')
     } finally { wrapper.unmount() }
   })
 
@@ -434,6 +496,31 @@ describe('AudioPlayer', () => {
     expect(wrapper.get('.player-visualizer').attributes('data-state')).toBe('paused')
     expect(wrapper.get('.player-visualizer').classes()).not.toContain('active')
     wrapper.unmount()
+  })
+
+  it('retries a CDN failure once without CORS and leaves unrelated hosts alone', async () => {
+    vi.stubGlobal('AudioContext', class {})
+    Object.defineProperty(HTMLMediaElement.prototype, 'captureStream', { configurable:true, value:vi.fn() })
+    const wrapper = mount(AudioPlayer, { props: { song:song(1, 'https://m7.music.126.net/one.mp3') } })
+    try {
+      const media = wrapper.get('audio')
+      expect(media.attributes('crossorigin')).toBe('anonymous')
+      await media.trigger('error')
+      const direct = wrapper.get('audio')
+      expect(direct.element).not.toBe(media.element)
+      expect(direct.attributes('crossorigin')).toBeUndefined()
+      expect(wrapper.emitted('mediaFailure')).toBeUndefined()
+      await direct.trigger('error')
+      expect(wrapper.get('audio').element).toBe(direct.element)
+      await wrapper.setProps({ song:song(2, 'https://music.126.net.example.org/two.mp3') })
+      expect(wrapper.get('audio').attributes('crossorigin')).toBeUndefined()
+      await wrapper.setProps({ song:song(3, 'https://m801.music.126.net/three.flac') })
+      expect(wrapper.get('audio').attributes('crossorigin')).toBe('anonymous')
+    } finally {
+      wrapper.unmount()
+      Reflect.deleteProperty(HTMLMediaElement.prototype, 'captureStream')
+      vi.unstubAllGlobals()
+    }
   })
 
   it('replays from zero and emits a seek in seconds', async () => {

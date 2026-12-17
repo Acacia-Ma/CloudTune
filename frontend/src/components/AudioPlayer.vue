@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { spectrumMode, useSpectrum } from '../utils/spectrum'
 import { motionEnabled } from '../utils/motion'
 import { useDownloadPermission } from '../utils/downloadPermission'
 import { usePhone } from '../utils/usePhone'
@@ -7,6 +8,7 @@ import MobileSheet from './MobileSheet.vue'
 
 import { touchTrack } from '../utils/touchTrack'
 import { reconcileOrder, type QueueEdit } from '../utils/playQueue'
+import { albumCovers, defaultSleeve } from '../utils/albumCover'
 import CoverViewer from './CoverViewer.vue'
 import { getLyricLines, getCurrentLyricIndex } from '../utils/lyrics'
 import { offsetKey } from '../utils/playerContext'
@@ -27,9 +29,8 @@ import { createPlayerVolume, playerVolumeKey } from '../utils/playerVolume'
 import { ktvColors } from '../utils/ktvPalette'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  CaretRightOutlined, CloseOutlined, FullscreenOutlined, FullscreenExitOutlined, CustomerServiceOutlined,
+  CloseOutlined, FullscreenOutlined, FullscreenExitOutlined, CustomerServiceOutlined,
   DownOutlined, UpOutlined, ExclamationCircleOutlined,
-  PauseOutlined,
   ReloadOutlined,
   StepBackwardOutlined,
   StepForwardOutlined,
@@ -116,6 +117,9 @@ const full = ref(false)
 const fullscreenAvailable = !!document.fullscreenEnabled
 const fullError = ref(false)
 const visible = ref(!document.hidden)
+const { visualizer, spectrumActive } = useSpectrum(audio, playing, visible, computed(() => immersive.value || !!props.minimized), phone)
+const directPlayback = ref(false)
+const anonymousAudio = computed(() => !directPlayback.value && spectrumMode(props.song.url) === 'anonymous')
 // Slow only the background layer, leaving the record and controls independent.
 const coasting = ref(false)
 watch([playing, visible, immersive], ([running, shown, open], _, cleanup) => {
@@ -240,15 +244,24 @@ function coverBounds() {
 }
 
 // Animate the existing artwork in the top layer without moving the audio element.
+let coverFlight: Animation | undefined
 function moveCover(panel: HTMLDialogElement, origin: DOMRect | undefined, reverse: boolean) {
   const art = panel.querySelector<HTMLElement>('.stage-art')
-  const target = art?.querySelector('.stage-sleeve')?.getBoundingClientRect()
+  const interrupted = reverse && art && coverFlight?.playState === 'running'
+    ? getComputedStyle(art).transform : 'none'
+  coverFlight?.cancel()
+  const target = art?.querySelector('.stage-sleeve:not([inert])')?.getBoundingClientRect()
   if (!art?.animate || !origin || !target?.width || target.width < 75) return
   const dx = origin.left - target.left
   const dy = origin.top - target.top
   const transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + origin.width / target.width + ')'
-  art.animate([{ transform, transformOrigin:'top left' }, { transform:'none', transformOrigin:'top left' }],
-    { duration: reverse ? 260 : 440, direction: reverse ? 'reverse' : 'normal', easing:'cubic-bezier(.22,.75,.24,1)' })
+  const home = { transform, transformOrigin:'top left' }
+  const expanded = { transform:interrupted, transformOrigin:'top left' }
+  coverFlight = art.animate(reverse ? [expanded, home] : [home, expanded], {
+    duration: reverse ? (phone.value ? 265 : 320) : (phone.value ? 380 : 465),
+    easing: reverse ? 'cubic-bezier(.4,0,.22,1)' : 'cubic-bezier(.2,.75,.22,1)',
+    fill: reverse ? 'forwards' : 'none',
+  })
 }
 
 function enterStage() {
@@ -262,7 +275,16 @@ function enterStage() {
   if (!motionEnabled()) return
   panel.animate?.([{ opacity:0 }, { opacity:1 }], { duration:280, easing:'ease-out' })
   nextTick(() => {
-    if (panel.open && !closingStage) moveCover(panel, origin, false)
+    if (!panel.open || closingStage) return
+    moveCover(panel, origin, false)
+    const compact = phone.value
+    for (const [index, selector] of ['.stage-lyrics', '.stage-footer'].entries()) {
+      panel.querySelector(selector)?.animate?.([
+        { opacity:0, transform:compact ? 'translateY(6px)' : 'translateY(12px)' },
+        { opacity:1, transform:'none' },
+      ], { duration:compact ? 240 : 315, delay:(compact ? 80 : 125) + index * 55,
+        easing:'cubic-bezier(.22,.75,.24,1)', fill:'backwards' })
+    }
   })
 }
 function leaveStage() {
@@ -272,11 +294,13 @@ function leaveStage() {
   closingStage = true
   if (!down.value) moveCover(panel, coverBounds(), true)
   const fadeOut = panel.animate([{ opacity:1 }, { opacity:0, translate:down.value ? '0 18%' : '0 0' }],
-    { duration:down.value ? 165 : 255, easing:'ease-in' })
+    { duration:down.value ? 165 : phone.value ? 265 : 320, easing:'ease-in' })
   const close = () => { if (panel.open) panel.close(); closingStage = false }
   fadeOut.finished.then(close, close)
 }
 function exitStage() {
+  coverFlight?.cancel()
+  coverFlight = undefined
   if(phone.value && props.minimized && !reduced()){
     bar.value?.animate?.([{opacity:.4,translate:'0 12px'},{opacity:1,translate:'0 0'}],{duration:210,easing:'ease-out'})
   }
@@ -343,22 +367,75 @@ watch([immersive, playing, buffering, playbackError, drawerOpen, touchStage], ()
 onBeforeUnmount(() => clearTimeout(hideTimer))
 
 // Swap the sleeve and record together once the image is usable. Tracks can share a cover.
-const artwork = ref(props.song.pic)
+const artwork = ref(defaultSleeve)
+const originalCover = ref('')
+const queueCover = computed(() => props.queue.find(track => String(track.id) === String(props.song.id))?.picUrl)
 const artworkId = ref(String(props.song.id))
-watch([() => String(props.song.id), () => props.song.pic], ([id, url], _, cleanup) => {
-  const commit = (pic: string) => {
-    artwork.value = pic
-    artworkId.value = id
-    if (!pic) tint.value = secondaryTint.value = ''
+const exchangeDirection = ref(1)
+const quickExchange = ref(false)
+let lastExchange = -Infinity
+let requestedStep: { id: string; offset: number } | undefined
+watch(() => String(props.song.id), (id, old) => {
+  const index = (key: string) => props.queue.findIndex(track => String(track.id) === key)
+  if (requestedStep?.id === id) exchangeDirection.value = requestedStep.offset
+  else {
+    const to = index(id)
+    exchangeDirection.value = to >= 0 && to < index(old) ? -1 : 1
   }
-  if (!url || url === artwork.value) return commit(url || '')
-  const image = new Image()
-  image.referrerPolicy = 'no-referrer'
-  image.onload = () => commit(url)
-  image.onerror = () => commit('')
-  cleanup(() => { image.onload = image.onerror = null })
-  image.src = url
+  requestedStep = undefined
+  const now = performance.now()
+  quickExchange.value = now - lastExchange < (phone.value ? 580 : 740)
+  lastExchange = now
 })
+const exchangeStyle = computed(() => ({
+  '--step': exchangeDirection.value,
+  '--exchange': quickExchange.value ? '285ms' : phone.value ? '580ms' : '740ms',
+}))
+watch([() => String(props.song.id), () => props.song.pic, queueCover], ([id, url, alternate], _, cleanup) => {
+  const choices = albumCovers(url, alternate)
+  const commit = (preview: string, full: string) => {
+    artwork.value = preview
+    originalCover.value = full
+    artworkId.value = id
+    if (!full) tint.value = secondaryTint.value = ''
+  }
+  if (choices[0]?.preview === artwork.value) return commit(artwork.value, choices[0].full)
+
+  // Keep the previous sleeve mounted until a replacement is ready. A late
+  // response must never replace a more recent track, even after a retry.
+  let cancel: (() => void) | undefined
+  cleanup(() => cancel?.())
+  function tryNext() {
+    const choice = choices.shift()
+    if (!choice) return commit(defaultSleeve, '')
+    const image = new Image()
+    image.referrerPolicy = 'no-referrer'
+    const timer = window.setTimeout(failed, 6000)
+    let active = true
+    const release = () => {
+      active = false
+      cancel = undefined
+      clearTimeout(timer)
+      image.onload = image.onerror = null
+    }
+    cancel = release
+    function failed() {
+      if (!active) return
+      release()
+      tryNext()
+    }
+    image.onload = () => {
+      if (!active) return
+      release()
+      commit(choice.preview, choice.full)
+    }
+    image.onerror = failed
+    image.src = choice.preview
+  }
+  tryNext()
+}, { immediate:true })
+
+watch(artwork, () => { if (ownsMediaSession) registerMediaSession() })
 
 function retireSleeve(el: Element) {
   el.setAttribute('inert', '')
@@ -506,6 +583,7 @@ async function playAudio(): Promise<boolean> {
     await element.play()
     return true
   } catch {
+    if (element.error && (retryDirect(element) || (directPlayback.value && element.crossOrigin))) return true
     if (!playing.value || song.url !== props.song.url || String(song.id) !== String(props.song.id) || element !== audio.value) return false
     playing.value = false
     loading.value = false
@@ -554,7 +632,7 @@ function registerMediaSession() {
         title: props.song.name || '未知歌曲',
         artist: props.song.ar_name || '',
         album: props.song.al_name || '',
-        artwork: props.song.pic ? [{ src: props.song.pic, sizes: '300x300', type: 'image/jpeg' }] : [],
+        artwork: [{ src: artwork.value, type: artwork.value === defaultSleeve ? 'image/svg+xml' : 'image/jpeg' }],
       })
     }
     session.setActionHandler('play', () => { void playAudio() })
@@ -634,8 +712,18 @@ function reportPlaybackError(fallback: string, refreshSource = false) {
   if (!refreshSource) emit('error', message)
 }
 
+// A CDN may stop permitting anonymous media requests. Retry once with a
+// fresh native element, preserving user intent and the current position.
+function retryDirect(element: HTMLAudioElement) {
+  if (element !== audio.value || !anonymousAudio.value || !element.crossOrigin) return false
+  pendingPlayback ??= { position: currentTime.value, playing: playing.value }
+  directPlayback.value = true
+  return true
+}
+
 function onError(event: Event) {
   if (event.currentTarget !== audio.value || !props.song.url || !audio.value?.getAttribute('src')) return
+  if (retryDirect(audio.value)) return
   const shouldRecover = playing.value || pendingPlayback?.playing || (!!props.autoplay && !playbackError.value)
   const failedAt = pendingPlayback?.position ?? currentTime.value
   pendingPlayback = null
@@ -764,6 +852,7 @@ watch([playing, queuePosition, () => props.queue.length, () => props.queueSource
 function selectAdjacent(offset: -1 | 1, autoplay = playing.value) {
   const track = offset === -1 ? previousTrack.value : nextTrack.value
   if (!track) return
+  requestedStep = { id: String(track.id), offset }
   goingBack = offset < 0 ? String(track.id) : ''
   emit('selectTrack', track, autoplay)
 }
@@ -875,6 +964,7 @@ function onKeyboard(event: KeyboardEvent) {
 }
 
 watch([() => String(props.song.id), () => props.song.url, () => props.song.playbackRecovery], ([id, url, recovery], [previousId, previousUrl, previousRecovery]) => {
+  directPlayback.value = false
   const preserve = props.preservePlaybackOnSourceChange && id === previousId && previousUrl && url
   pendingPlayback = recovery && recovery !== previousRecovery && id === previousId
     ? { position: recovery.position, playing: !recovery.paused }
@@ -1033,7 +1123,7 @@ function miniMove(e:TouchEvent) {
   if (!miniStart || e.touches.length!==1) { lift.value=0; miniStart=undefined; return }
   const dy=miniStart.clientY-e.touches[0].clientY
   const dx=miniStart.clientX-e.touches[0].clientX
-  lift.value=dy>Math.abs(dx)*1.5 && !reduced()?Math.min(60,dy*.55):0
+  lift.value=dy>Math.abs(dx)*1.5 && !reduced() ? 84 * (1 - Math.exp(-dy/100)) : 0
 }
 function miniFinish(e:TouchEvent){
   lift.value=0
@@ -1078,8 +1168,9 @@ const pullStage={
 <template>
   <div class="audio-player" :style="playerStyle">
     <audio
-      :key="String(song.id) + ':' + (song.playbackRecovery?.revision ?? 0)"
+      :key="String(song.id) + ':' + (song.playbackRecovery?.revision ?? 0) + ':' + anonymousAudio"
       ref="audio"
+      :crossorigin="anonymousAudio ? 'anonymous' : undefined"
       :src="song.url || undefined"
       :volume.prop="gain * sound.volume"
       :muted.prop="sound.muted"
@@ -1122,7 +1213,7 @@ const pullStage={
             <EyeInvisibleOutlined /> 退出纯净模式
           </button>
           <div v-if="pure" class="pure-progress" aria-hidden="true"><i :style="{transform:'scaleX('+ (duration ? Math.min(1,currentTime/duration) : 0) +')'}"/></div>
-          <CoverViewer v-if="artwork" ref="viewer" class="cover-viewer" :name="song.name" :src="artwork"/>
+          <CoverViewer v-if="originalCover" ref="viewer" class="cover-viewer" :name="song.name" :src="originalCover" :preview="artwork"/>
           <MobileSheet v-if="touchStage && stageMenu" title="播放选项" @close="stageMenu=false">
             <p v-if="qualityHint" role="status">{{qualityHint}}</p>
             <label class="sheet-quality">播放音质
@@ -1132,7 +1223,7 @@ const pullStage={
             </label>
             <button @click="stageAction('switch')">{{ stageView==='lyrics'?'切到唱片':'展开歌词' }}</button>
             <button @click="stageAction('lyrics')">歌词设置</button>
-            <button v-if="artwork" @click="stageAction('zoom')">查看封面大图</button>
+            <button v-if="originalCover" @click="stageAction('zoom')">查看封面大图</button>
           </MobileSheet>
           <div class="stage-layout" :style="down ? { transform:'translateY('+down+'px) scale('+Math.max(.9,1-down/1600)+')',opacity:Math.max(.4,1-down/400),transition:'none'} : undefined">
             <header class="stage-header" v-on="pullStage">
@@ -1154,12 +1245,12 @@ const pullStage={
             </header>
             <div class="stage-main" v-on="stageSwipe" :style="pageOffset && !reduced()?{translate:pageOffset+'px 0',opacity:1-Math.min(.5,Math.abs(pageOffset)/550)}:undefined" :class="{'text-view':phone && stageView==='lyrics'}">
               <section class="stage-album">
-                <div class="stage-art" v-on="pullStage">
+                <div class="stage-art" :style="exchangeStyle" v-on="pullStage">
                   <Transition name="disc-swap" type="animation">
                     <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
                   </Transition>
                   <Transition name="sleeve-swap" type="animation" @before-leave="retireSleeve">
-                    <img :key="artworkId" v-if="artwork" class="stage-sleeve" role="button" tabindex="0" :aria-label="phone?'切换歌词与唱片':'查看大图'" @click="phone ? switchView() : viewer?.open()" @keydown.enter.prevent="phone ? switchView() : viewer?.open()" @keydown.space.prevent="phone ? switchView() : viewer?.open()" @dblclick.stop :src="artwork" alt="" referrerpolicy="no-referrer" />
+                    <img :key="artworkId" class="stage-sleeve" role="button" :aria-disabled="!phone && !originalCover" :tabindex="phone || originalCover ? 0 : -1" :aria-label="phone?'切换歌词与唱片':'查看大图'" @click="phone ? switchView() : viewer?.open()" @keydown.enter.prevent="phone ? switchView() : viewer?.open()" @keydown.space.prevent="phone ? switchView() : viewer?.open()" @dblclick.stop :src="artwork" alt="" referrerpolicy="no-referrer" />
                   </Transition>
                   <span v-if="buffering || pending" class="stage-loader" aria-hidden="true"></span>
                 </div>
@@ -1254,7 +1345,7 @@ const pullStage={
               <img v-if="neighbor.picUrl" :src="neighbor.picUrl" alt="" referrerpolicy="no-referrer">
               <span><strong>{{ neighbor.name }}</strong><small>{{ neighbor.artists }}</small></span>
             </span>
-            <button :style="slide ? {translate:slide+'px 0'} : undefined" class="mini-cover" :class="{waiting:buffering || pending}" title="进入沉浸播放" aria-label="封面进入沉浸播放" @click="enterStage">
+            <button :style="[exchangeStyle, slide ? {translate:slide+'px 0'} : undefined]" class="mini-cover" :class="{waiting:buffering || pending}" title="进入沉浸播放" aria-label="封面进入沉浸播放" @click="enterStage">
             <FullscreenOutlined class="cover-zoom" />
               <Transition name="mini-swap" type="animation">
                 <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
@@ -1311,15 +1402,15 @@ const pullStage={
       </div>
     </Teleport>
     <div class="player-top">
-      <div class="record-stage">
+      <div class="record-stage" :style="exchangeStyle">
         <button type="button" class="art-control" :title="playTitle" :disabled="playButton.disabled" @click="togglePlayback">
-          <PauseOutlined v-if="playing" /><CaretRightOutlined v-else />
+          <span class="play-symbol" :class="{ running: playing }" aria-hidden="true"></span>
         </button>
         <Transition name="disc-swap" type="animation">
           <VinylDisc :key="artworkId" :artwork="artwork" :playing="playing" />
         </Transition>
         <Transition name="sleeve-swap" type="animation" @before-leave="retireSleeve">
-          <img v-if="artwork" :key="artworkId" ref="sleeve" class="detail-sleeve" :src="artwork"
+          <img :key="artworkId" ref="sleeve" class="detail-sleeve" :src="artwork"
             :alt="(song.name || '歌曲') + ' 封面'" referrerpolicy="no-referrer" />
         </Transition>
       </div>
@@ -1340,7 +1431,7 @@ const pullStage={
           <span v-if="song.url" class="quality-tag" :title="qualityInfo">{{ getQualityName(song.level) || '音质未知' }}{{ song.type ? ' · ' + song.type.toUpperCase() : '' }}</span>
           <span v-if="trialLabel" class="trial-tag">{{ trialLabel }}</span>
         </div>
-        <div class="player-visualizer" :class="{ active: playing }" :data-state="playing ? 'playing' : 'paused'" aria-hidden="true">
+        <div ref="visualizer" class="player-visualizer" :class="{ active: spectrumActive }" :data-state="playing ? 'playing' : 'paused'" aria-hidden="true">
           <i
             v-for="(height, index) in [7, 12, 9, 17, 11, 20, 13, 8, 16, 10, 19, 12, 7, 15, 10, 18, 12, 8]"
             :key="index"
@@ -1423,7 +1514,11 @@ const pullStage={
 .player-visualizer::after { position: absolute; right: 0; bottom: 0; left: 0; height: 1px; background: color-mix(in srgb, var(--wave-start) 20%, transparent); content: ''; }
 .visualizer-bar { z-index: 1; display: block; width: 4px; height: var(--bar-height); transform: scaleY(.38); transform-origin: bottom; border-radius: 4px 4px 2px 2px; background: color-mix(in srgb, var(--wave-end) calc(var(--bar-index) * 100% / 17), var(--wave-start)); box-shadow: 0 0 7px color-mix(in srgb, var(--wave-start) 30%, transparent); }
 .player-visualizer.active { opacity: 1; }
-.player-visualizer.active .visualizer-bar { animation: equalizer-wave var(--bar-duration) ease-in-out infinite alternate; animation-delay: var(--bar-delay); }
+.player-visualizer:is([data-live],[data-warming]) .visualizer-bar,
+.player-visualizer:not(.active) .visualizer-bar { height:100%; transform:scaleY(var(--level,.055)); }
+.player-visualizer { transition:opacity .2s; }
+.player-visualizer:not(.active) .visualizer-bar { transition:transform .24s var(--glide); }
+.player-visualizer.active:not([data-live],[data-warming]) .visualizer-bar { animation: equalizer-wave var(--bar-duration) ease-in-out infinite alternate; animation-delay: var(--bar-delay); }
 .player-play[aria-busy=true]::after {
   content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none;
   border: 2px solid transparent; border-top-color: currentColor; border-right-color: currentColor;
@@ -1482,7 +1577,7 @@ const pullStage={
   .player-retry { grid-column: 2; justify-self: start; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .player-visualizer.active .visualizer-bar {
+  .player-visualizer.active:not([data-live],[data-warming]) .visualizer-bar {
     animation-name: equalizer-wave !important;
     animation-duration: 1.2s !important;
     animation-iteration-count: infinite !important;
@@ -1578,7 +1673,7 @@ const pullStage={
 }
 .stage-blur {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-  opacity: .22; filter: blur(64px) saturate(1.5); z-index: -2;
+  opacity: .17; filter:blur(86px) saturate(1.35) contrast(.82); z-index: -2;
 }
 .listening-stage::before {
   content: ''; position: absolute; inset: 0; z-index: -1;
@@ -1602,12 +1697,12 @@ const pullStage={
 :is(.stage-art,.record-stage):not(:has(.stage-sleeve,.detail-sleeve)) .record { right:50%; translate:50% 0; }
 :is(.stage-art,.record-stage) .record { position: absolute; right: 0; top: 2%; width: auto; height: 96%; aspect-ratio: 1; }
 :is(.stage-art,.record-stage):has(.stage-sleeve,.detail-sleeve) .record {
-  transition: translate .6s cubic-bezier(.22,.7,.25,1), box-shadow .45s ease;
+  transition: translate .52s cubic-bezier(.2,.68,.26,1), box-shadow .45s ease;
 }
 :is(.stage-art,.record-stage):has(.stage-sleeve,.detail-sleeve) .record:not(.is-spinning) {
   /* Center the 96% disc under the square sleeve within the 1.36:1 artwork. */
   translate: calc(-100% * .38 / .96) 0;
-  transition-delay:.22s;
+  transition:translate .46s .34s cubic-bezier(.45,0,.22,1), box-shadow .38s .34s;
   box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1714,17 +1809,17 @@ const pullStage={
 .pure-progress { position:absolute; z-index:3; bottom:0; inset-inline:0; height:2px; background:var(--border); pointer-events:none }
 .pure-progress i { display:block; height:100%; background:var(--primary); transform-origin:left; transition:transform .2s linear }
 /* The sleeve is one unit wide and the disc is .96 units wide in a 1.36 unit stage. */
-:is(.stage-art,.record-stage) { --pocket: -39.5833%; --exchange: 920ms }
+:is(.stage-art,.record-stage) { --pocket: -39.5833%; }
 :is(.stage-art,.record-stage):not(:has(.stage-sleeve,.detail-sleeve)) { --pocket:50% }
-.record.disc-swap-leave-active { transition:none !important; animation:disc-return 260ms ease-in both }
+.record.disc-swap-leave-active { transition:none !important; animation:disc-return calc(var(--exchange) * .32) ease-in both }
 .record.disc-swap-enter-active { transition:none !important; animation:disc-release var(--exchange) both }
 .sleeve-swap-leave-active {
   pointer-events:none;
-  animation:sleeve-out calc(var(--exchange) * .61) both;
+  animation:sleeve-out calc(var(--exchange) * .46) ease-in both;
 }
-.sleeve-swap-enter-active { animation:sleeve-in calc(var(--exchange) * .79) both }
-.mini-swap-leave-active { animation:mini-out .24s ease-in both }
-.mini-swap-enter-active { animation:mini-in .52s var(--glide) both }
+.sleeve-swap-enter-active { animation:sleeve-in calc(var(--exchange) * .74) both }
+.mini-swap-leave-active { animation:mini-out calc(var(--exchange) * .32) ease-in both }
+.mini-swap-enter-active { animation:mini-in calc(var(--exchange) * .68) var(--glide) both }
 @keyframes disc-return {
   0% { opacity:1 }
   85% { opacity:1 }
@@ -1732,32 +1827,28 @@ const pullStage={
 }
 @keyframes disc-release {
   0%, 24% { translate:var(--pocket) 0; rotate:-32deg; opacity:0 }
-  32%, 57% { translate:var(--pocket) 0; rotate:-28deg; opacity:1; animation-timing-function:var(--glide) }
+  32%, 48% { translate:var(--pocket) 0; rotate:-28deg; opacity:1; animation-timing-function:var(--glide) }
   100% { rotate:0deg; opacity:1 }
 }
 @keyframes sleeve-out {
-  0%, 35% { opacity:1; transform:none }
-  100% { opacity:0; transform:translate(-9%,5%) rotate(-7deg) scale(.89) }
+  from { opacity:1; transform:none }
+  to { opacity:0; transform:translate(calc(-12% * var(--step)),3%) rotate(calc(-5deg * var(--step))) scale(.93) }
 }
 @keyframes sleeve-in {
-  0%, 30% { opacity:0; transform:translate(12%,-6%) rotate(7deg) scale(.91) }
-  76% { opacity:1; transform:translate(-.8%,0) rotate(-.6deg) scale(1.005) }
+  0%, 20% { opacity:0; transform:translate(calc(16% * var(--step)),-3%) rotate(calc(5deg * var(--step))) scale(.94); animation-timing-function:var(--glide) }
+  78% { opacity:1; transform:translateX(calc(-.7% * var(--step))) scale(1.004) }
   100% { opacity:1; transform:none }
 }
 @keyframes mini-out {
-  to { transform:translateX(-22%) rotate(-35deg) scale(.76); opacity:0 }
+  to { transform:translateX(calc(-24% * var(--step))) rotate(calc(-24deg * var(--step))) scale(.8); opacity:0 }
 }
 @keyframes mini-in {
-  0%, 18% { transform:translateX(25%) rotate(-58deg) scale(.75); opacity:0 }
-  100% { transform:none; opacity:1 }
-}
-@media(max-width:800px) {
-  :is(.stage-art,.record-stage) { --exchange:800ms }
+  0%, 18% { transform:translateX(calc(24% * var(--step))) rotate(calc(32deg * var(--step))) scale(.8); opacity:0 }
 }
 .art-fade-enter-active, .art-fade-leave-active { transition: opacity .38s ease; }
-.stage-blur.art-fade-enter-active, .stage-blur.art-fade-leave-active { transition-duration: .65s; }
+.stage-blur.art-fade-enter-active, .stage-blur.art-fade-leave-active { transition-duration: 1.2s; }
 .art-fade-enter-from, .art-fade-leave-to { opacity: 0; }
-.track-fade { animation: track-arrive .32s ease-out; }
+.track-fade { animation: track-arrive .3s .1s var(--glide) backwards; }
 @keyframes track-arrive { from { opacity: 0; translate: 0 4px; } }
 @media (prefers-reduced-motion: reduce) {
   .art-fade-enter-active, .art-fade-leave-active { transition-duration: .18s !important; }
@@ -1771,13 +1862,22 @@ const pullStage={
   .player-option svg { width:20px; height:20px; }
   .mini-song:hover .record { box-shadow:0 0 0 2px var(--primary); }
 }
-.record-stage:has(.detail-sleeve) .art-control { width:73.53%; border-radius:7px; }
+.record-stage:has(.detail-sleeve) .art-control { width:73.53%; margin-left:0; border-radius:7px; }
 .art-control { position:absolute; inset:0; margin:auto; z-index:2; display:grid; place-items:center; height:100%; aspect-ratio:1; border-radius:50%; opacity:0; transition:opacity .2s; background:#0005; border:none; font-size:32px; color:white; cursor:pointer; }
 .art-control:is(:hover,:focus-visible) { opacity:1; }
 .stage-sleeve { box-shadow:0 18px 38px #0004,0 3px 8px #0003; }
 .listening-stage.plain::before { background:none; }
-.stage-blur { filter:blur(86px) saturate(1.35) contrast(.82); opacity:.22; }
-.stage-blur.art-fade-enter-from,.stage-blur.art-fade-leave-to { opacity:0; }
+.listening-stage::after {
+  content:''; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  background:radial-gradient(ellipse at 42% 46%,transparent 45%,color-mix(in srgb,var(--bg) 32%,transparent));
+  transition:opacity .6s; opacity:.62;
+}
+.listening-stage.plain::after { content:none }
+.pure-stage::after { opacity:1 }
+.pure-stage .stage-blur,.touch-stage .stage-blur { opacity:.14 }
+.touch-stage.flowing::before { animation-duration:70s }
+.pure-stage.flowing::before { opacity:.7 }
+.listening-stage .stage-blur.art-fade-enter-from,.listening-stage .stage-blur.art-fade-leave-to { opacity:0; }
 .key-hint {
   pointer-events:none; position:fixed; left:50%; translate:-50% 0; bottom:112px; z-index:1100;
   padding:9px 18px; border-radius:16px; color:var(--text-strong); font-size:14px; font-weight:600;
@@ -1876,7 +1976,7 @@ const pullStage={
 .mini-tools { display:contents; }
 .pip-button[aria-pressed=true] { color:var(--primary); }
 .stage-buttons { display:flex; align-items:center; gap:10px; }
-.flowing::before { inset:-12%; animation:drift 38s ease-in-out infinite alternate paused; }
+.flowing::before { inset:-12%; transition:opacity .65s; animation:drift 55s ease-in-out infinite alternate paused; }
 .flowing.moving::before { animation-play-state:running; }
 .listening-stage.flowing { overflow:hidden; }
 @keyframes drift { from { transform:translate(-7%,4%); } to { transform:translate(8%,-5%); } }
@@ -1925,7 +2025,7 @@ const pullStage={
   .stage-buttons .stage-exit:hover { background:var(--primary-a10); }
   .stage-main { grid-template-columns:44% 52%; gap:4%; }
   .stage-art { transition:translate .52s cubic-bezier(.22,.7,.22,1),scale .7s ease; }
-  .stage-art:has(.stage-sleeve):not(:has(.is-spinning)) { translate:13.235% 0; }
+  .stage-art:has(.stage-sleeve):not(:has(.is-spinning)) { translate:13.235% 0; transition-delay:.34s,0s; }
   .controls-hidden .stage-art { scale:1.03; }
 }
 @media(min-width:1100px) {
@@ -1938,6 +2038,7 @@ const pullStage={
 }
 .retry-inline { color:var(--primary); padding:4px 12px; background:var(--primary-a10); border:none; cursor:pointer; border-radius:12px; }
 .stage-sleeve { cursor:zoom-in; transition:translate .25s ease; }
+.stage-sleeve[aria-disabled="true"] { cursor:default }
 .stage-sleeve:hover { translate:0 -4px; }
 @media(min-width:1100px) {
   .stage-controls .mini-volume { width:166px; }
@@ -2108,7 +2209,7 @@ const pullStage={
 }
 @media(max-width:365px){ .mini-player .mini-actions .step-button { display:none } }
 @media(prefers-reduced-motion:no-preference) {
-  .touch-stage .stage-blur.art-fade-enter-active,.touch-stage .stage-blur.art-fade-leave-active { transition-duration:1.1s }
+  .touch-stage .stage-blur.art-fade-enter-active,.touch-stage .stage-blur.art-fade-leave-active { transition-duration:1.4s }
   .touch-stage .stage-art :deep(.rotor)::after { content:''; position:absolute; inset:0; border-radius:50%; background:conic-gradient(transparent 12%,#ffffff18,transparent 36%,transparent 63%,#ffffff14,transparent 84%); pointer-events:none }
   .mini-player:not(.paused) .mini-cover:not(.waiting)::after { content:''; position:absolute; inset:-2px; border:1px solid var(--primary); border-radius:50%; animation:coverPulse 2.8s ease-in-out infinite alternate }
   @keyframes coverPulse { from{opacity:.18} to{opacity:.78} }
@@ -2117,13 +2218,17 @@ const pullStage={
 .play-symbol { display:block; position:relative; width:44%; aspect-ratio:1; pointer-events:none }
 .play-symbol::before,.play-symbol::after {
   content:''; position:absolute; inset:0; background:currentColor;
-  transition:clip-path .18s var(--glide);
+  transition:clip-path .22s var(--glide);
 }
 .play-symbol::before { clip-path:polygon(20% 4%,57% 25%,57% 75%,20% 96%) }
 .play-symbol::after { clip-path:polygon(56% 24%,99% 50%,99% 50%,56% 76%) }
+.art-control .play-symbol { width:1em; height:1em }
+.play-symbol.running::before,.play-symbol.running::after { transition-duration:.18s }
 .play-symbol.running::before { clip-path:polygon(15% 7%,40% 7%,40% 93%,15% 93%) }
 .play-symbol.running::after { clip-path:polygon(60% 7%,85% 7%,85% 93%,60% 93%) }
+.mini-player { transition:translate .28s var(--glide), scale .28s var(--glide) }
 .mini-player.mini-dock-enter-active,.mini-player.mini-dock-leave-active { transition:transform .26s var(--glide),opacity .2s }
-.mini-dock-enter-from,.mini-dock-leave-to { opacity:0; transform:translateY(24px) }
+.mini-dock-enter-from { opacity:0 }
+.mini-dock-leave-to { opacity:0; transform:translateY(18px) }
 .mini-dock-leave-active { pointer-events:none }
 </style>

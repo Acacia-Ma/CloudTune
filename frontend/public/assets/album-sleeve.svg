@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+  <defs>
+    <linearGradient id="ink" x2=".85" y2="1">
+      <stop stop-color="#6c97ac"/><stop offset=".55" stop-color="#364968"/><stop offset="1" stop-color="#171d35"/>
+    </linearGradient>
+    <pattern id="grooves" width="400" height="400" patternUnits="userSpaceOnUse">
+      <g fill="none" stroke="#d5ecff" stroke-opacity=".26">
+        <circle cx="200" cy="200" r="105"/><circle cx="200" cy="200" r="112"/>
+        <circle cx="200" cy="200" r="119"/><circle cx="200" cy="200" r="126"/>
+        <circle cx="200" cy="200" r="133"/><circle cx="200" cy="200" r="140"/>
+      </g>
+    </pattern>
+  </defs>
+  <path fill="url(#ink)" d="M0 0h400v400H0z"/>
+  <circle fill="url(#grooves)" cx="200" cy="200" r="150"/>
+  <path d="M156 232v-63l93-22v68" fill="none" stroke="#e2efff" stroke-width="10" stroke-linejoin="round"/>
+  <path d="m154 175 96-22" stroke="#e2efff" stroke-width="13"/>
+  <g fill="#e2efff" transform="rotate(-14 200 200)">
+    <ellipse cx="134" cy="222" rx="19" ry="14"/><ellipse cx="229" cy="226" rx="19" ry="14"/>
+  </g>
+</svg>

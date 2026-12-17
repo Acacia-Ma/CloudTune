@@ -112,7 +112,7 @@ const locate = ref(0)
 const audioPlayer = ref<InstanceType<typeof AudioPlayer> | null>(null)
 const ordered = computed(() => audioPlayer.value?.orderedTracks ?? props.queue)
 
-useQueueFollow(queuePane, () => props.song.id, () => mobilePanel.value === 'queue', queueQuery, selection, locate)
+useQueueFollow(queuePane, () => props.song.id, () => mobilePanel.value === 'queue', queueQuery, selection, locate, true)
 const fileSlot = ref<HTMLElement | null>(null)
 const qualityId = useId()
 const rows = ref<InstanceType<typeof QueueRows>>()
@@ -438,7 +438,7 @@ function onLyricSeek(seconds: number) {
   .mobile-panel-switch button { transition:color .18s; position: relative; flex: 1; min-height: 44px; border: 0; background: transparent; color: var(--text-2); font: inherit; cursor: pointer; }
   .mobile-panel-switch button[aria-pressed="true"] { color: var(--text-strong); font-weight: 650; }
   .mobile-panel-switch small { color: var(--text-2); font-weight: 400; }
-  .mobile-panel-switch::after { content:""; position:absolute; bottom:0; left:0; width:50%; height:3px; pointer-events:none; background:linear-gradient(var(--primary),var(--primary)) center/24px 100% no-repeat; transition:transform .24s var(--glide) }
+  .mobile-panel-switch::after { content:""; position:absolute; bottom:0; left:0; width:50%; height:3px; pointer-events:none; background:linear-gradient(var(--primary),var(--primary)) center/24px 100% no-repeat; transition:transform .26s var(--glide) }
   .mobile-panel-switch.on-queue::after { transform:translateX(100%) }
   .listen-app-shell .mobile-panel-hidden { display: none; }
   .has-queue .lyrics-heading { display:none; }
@@ -455,6 +455,8 @@ function onLyricSeek(seconds: number) {
   .has-queue .listen-player-card { grid-row: 1 / 3; }
   .has-queue .mobile-panel-switch { grid-column: 2; margin: 0 0 10px 16px; }
   .has-queue .listen-lyrics-card, .has-queue .listen-queue { grid-column: 2; grid-row: 2; min-height: 0; }
+  .has-queue .mobile-panel-hidden { display:flex; visibility:hidden; pointer-events:none; }
+  .has-queue .listen-queue.mobile-panel-hidden { display:block; }
   .has-queue .listen-queue { max-height: min(520px, 66vh); overscroll-behavior: contain; }
 }
 @media (max-width: 800px) {

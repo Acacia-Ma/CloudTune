@@ -50,12 +50,18 @@ html.theme-live, html.theme-live *, html.theme-live *::before, html.theme-live *
 @keyframes panel-arrive { from { opacity:.15; translate:var(--panel-x,0) 0 } }
 @keyframes meter-scan { from { transform:translateX(-110%) } to { transform:translateX(330%) } }
 
-html[data-motion=full] :is(.settings-view,.stats-view,.song-result.current-detail,.track-list-card,.folded-history[open] .history-row,.feedback-alert,.download-progress) {
+html[data-motion=full] :is(.settings-view,.stats-view,.song-result.current-detail,.folded-history[open] .history-row,.feedback-alert,.download-progress) {
   animation:soft-arrival .28s var(--glide);
 }
-html[data-motion=full] .track-row:nth-child(-n+7) {
-  animation:soft-arrival .25s var(--glide) backwards;
-  animation-delay:calc(var(--row-index,0) * 28ms);
+.results-area { position:relative }
+html[data-motion=full] .result-lists.departing { opacity:0; transition:opacity .12s ease-in }
+html[data-motion=full] .song-loading .loading-shell { animation:fade-in .15s ease-out }
+html[data-motion=full] .track-list .track-row.returned-track {
+  animation:return-highlight 1.55s ease-out;
+}
+@keyframes return-highlight {
+  from, to { background-color:transparent }
+  12%,42% { background-color:var(--primary-a15) }
 }
 html[data-motion=full] :is(.settings-group,.settings-view .index,.page-content) { animation:fade-in .22s ease-out }
 html[data-motion=full] .backtop-button { animation:confirm-pop .25s var(--spring) }
@@ -71,10 +77,10 @@ html[data-motion=full] .theme-glyph { animation:button-change .25s var(--spring)
   html[data-motion=full] .folded-history[open]::details-content { height:auto }
 }
 html[data-motion=full] :is(.listen-lyrics-card,.listen-queue):not(.mobile-panel-hidden) {
-  animation:panel-arrive .22s var(--glide);
+  animation:panel-arrive .26s var(--glide);
 }
-.listen-lyrics-card { --panel-x:-10px }
-.listen-queue { --panel-x:10px }
+.listen-lyrics-card { --panel-x:-16px }
+.listen-queue { --panel-x:16px }
 html[data-motion=full] :is(.player-icon,.stage-open,.stage-exit,.queue-trigger,.mini-cover,.floating-toolbar button,.task-info button,.theme-option,.song-download,.lyric-download,.submit-button) {
   transition:scale .19s var(--spring),color .16s,background-color .16s,box-shadow .18s,filter .18s;
 }

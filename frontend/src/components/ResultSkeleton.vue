@@ -1,7 +1,13 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { WorkMode } from './SearchWorkbench.vue'
 
 defineProps<{ mode: WorkMode }>()
+
+const ready = ref(false)
+let timer: number
+onMounted(() => { timer = window.setTimeout(() => { ready.value = true }, 120) })
+onBeforeUnmount(() => clearTimeout(timer))
 
 const metadataCells = Array.from({ length: 6 }, (_, index) => index)
 const chartCards = Array.from({ length: 8 }, (_, index) => index)
@@ -9,7 +15,7 @@ const trackRows = Array.from({ length: 4 }, (_, index) => index)
 </script>
 
 <template>
-  <section class="result-skeleton" :class="`result-skeleton--${mode}`" role="status" aria-label="正在加载结果" aria-busy="true">
+  <section :hidden="!ready" class="result-skeleton" :class="`result-skeleton--${mode}`" role="status" aria-label="正在加载结果" aria-busy="true">
     <div v-if="mode === 'single'" class="skeleton-card">
       <div class="skeleton-head" aria-hidden="true">
         <span class="skeleton-block skeleton-cover" />
@@ -96,7 +102,8 @@ const trackRows = Array.from({ length: 4 }, (_, index) => index)
 </template>
 
 <style scoped>
-.result-skeleton { width: 100%; margin-top: 26px; pointer-events: none; animation: skeleton-enter .3s ease both; }
+.result-skeleton[hidden] { display:none }
+.result-skeleton { width: 100%; margin-top: 26px; pointer-events: none; animation: skeleton-enter .19s ease backwards; }
 .search-loading-state { display: grid; gap: 18px; min-height: 260px; padding: 26px 24px; border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--card-2); }
 .search-loader-heading { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: center; gap: 16px; max-width: 560px; width: 100%; margin: 0 auto; }
 .search-loader-heading strong, .search-loader-heading > div:nth-child(2) > span { display: block; }
@@ -144,7 +151,7 @@ const trackRows = Array.from({ length: 4 }, (_, index) => index)
 .skeleton-block::after { position: absolute; inset: 0; content: ''; transform: translateX(-100%); background: linear-gradient(90deg, transparent, rgb(255 255 255 / 36%), transparent); animation: skeleton-shimmer 1.5s ease-in-out infinite; }
 :global([data-theme='dark']) .skeleton-block::after { background: linear-gradient(90deg, transparent, rgb(255 255 255 / 9%), transparent); }
 @keyframes skeleton-shimmer { to { transform: translateX(100%); } }
-@keyframes skeleton-enter { from { opacity: .5; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes skeleton-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes search-loader-spin { to { transform: rotate(360deg); } }
 @keyframes search-loader-pulse { 0%, 100% { transform: rotate(45deg) scale(.92); opacity: .72; } 50% { transform: rotate(45deg) scale(1.08); opacity: 1; } }
 @keyframes search-loader-wave { 0%, 100% { height: 7px; opacity: .45; } 50% { height: 18px; opacity: 1; } }

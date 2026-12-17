@@ -8,24 +8,37 @@ function stopRamp(el: HTMLElement) {
   ramps.delete(el)
 }
 const vSpin = {
+  mounted(el: HTMLElement, binding: { value: boolean }) {
+    if (binding.value) rampSpin(el, true)
+  },
   updated(el: HTMLElement, binding: { value: boolean; oldValue: boolean | null }) {
-    if (binding.value === binding.oldValue || !el.getAnimations || typeof CSSAnimation === 'undefined') return
-    const animation = el.getAnimations().find(a => a instanceof CSSAnimation && a.animationName.includes('record-spin'))
-    if (!animation || !motionEnabled()) return
-    stopRamp(el)
-    const start = performance.now()
-    const from = binding.value && animation.playbackRate === 1 ? 0 : animation.playbackRate
-    const to = Number(binding.value)
-    animation.play()
-    function step(now: number) {
-      const t = Math.min(1, Math.max(0, (now - start) / 580))
-      animation!.playbackRate = from + (to - from) * (1 - (1 - t) ** 2)
-      if (t < 1) ramps.set(el, requestAnimationFrame(step))
-      else if (!to) animation!.pause()
-    }
-    step(start)
+    if (binding.value !== binding.oldValue) rampSpin(el, binding.value)
   },
   beforeUnmount: stopRamp,
+}
+
+function rampSpin(el: HTMLElement, playing: boolean) {
+  const interrupted = ramps.has(el)
+  stopRamp(el)
+  if (!motionEnabled() || !el.getAnimations || typeof CSSAnimation === 'undefined') return
+  const spin = el.getAnimations().find(a => a instanceof CSSAnimation && a.animationName.includes('record-spin'))
+  if (!spin) return
+  const start = performance.now()
+  const from = playing && !interrupted ? 0 : spin.playbackRate
+  const duration = playing ? 490 : 760
+  spin.play()
+  const step = (now: number) => {
+    if (!motionEnabled() || spin.playState === 'idle') return stopRamp(el)
+    const t = Math.min(1, Math.max(0, (now - start) / duration))
+    // Keep the current angular velocity when the user reverses mid-ramp.
+    spin.playbackRate = playing ? from + (1 - from) * t * (2 - t) : from * (1 - t) ** 1.5
+    if (t < 1) ramps.set(el, requestAnimationFrame(step))
+    else {
+      ramps.delete(el)
+      if (!playing) spin.pause()
+    }
+  }
+  step(start)
 }
 </script>
 
@@ -42,6 +55,14 @@ const vSpin = {
 
 <style scoped>
 .record { position:relative; display:block; aspect-ratio:1; }
+/* The grooves rotate under a stationary light. */
+.record:not(.record-vinyl)::after {
+  content:''; position:absolute; inset:1%; border-radius:50%; pointer-events:none;
+  background:conic-gradient(from -20deg,transparent 0 13%,#fff2 19%,transparent 24% 62%,#fff1 69%,transparent 76%);
+  mask-image:radial-gradient(circle,transparent 0 30%,#000 37% 67%,transparent 71%);
+  opacity:.55; transition:opacity .48s;
+}
+.record.is-spinning::after { opacity:.85 }
 .rotor {
   position:absolute; inset:0; display:grid; grid-template:100% / 100%; place-items:center; border-radius:inherit;
   background:conic-gradient(from 35deg,transparent,#fff1 10%,transparent 24%,transparent 80%,#0001);

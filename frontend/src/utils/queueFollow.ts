@@ -2,7 +2,7 @@ import { watch, type Ref } from 'vue'
 
 // Only explicit browsing suspends following. Programmatic scrolling must not.
 export function useQueueFollow(pane:Ref<HTMLElement | null | undefined>, current:()=>unknown,
-  visible:()=>boolean, query:Ref<string>, selection:Ref<string[] | null>, locate:Ref<number>) {
+  visible:()=>boolean, query:Ref<string>, selection:Ref<string[] | null>, locate:Ref<number>, keepBrowse = false) {
   let browsing = false
   let anchor: { id:string; top:number } | undefined
   function remember() {
@@ -29,7 +29,7 @@ export function useQueueFollow(pane:Ref<HTMLElement | null | undefined>, current
   watch(current, () => { if (browsing || selection.value || query.value) remember() },{flush:'pre'})
   watch([pane,visible,current,locate,query], ([root,shown,,jump,term], old) => {
     if (!root || !shown) return
-    if (root !== old[0] || !old[1] || jump !== old[3] || (!term && old[4])) browsing = false
+    if (root !== old[0] || (!keepBrowse && !old[1]) || jump !== old[3] || (!term && old[4])) browsing = false
     if (term && term !== old[4]) { root.scrollTop = 0; return }
     if (selection.value || term || browsing) {
       const saved = anchor

@@ -5,7 +5,7 @@ import { phoneLanguage, phoneSize } from '../utils/playerPrefs'
 import { usePhone } from '../utils/usePhone'
 import { ktvPalettes, ktvColors } from '../utils/ktvPalette'
 import { scrubbingKey, paletteKey, offsetKey } from '../utils/playerContext'
-import { inject, computed, nextTick, onMounted, ref, watch } from 'vue'
+import { inject, computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getCurrentLyricIndex, getLyricLines, getPlainLyrics } from '../utils/lyrics'
 
 const props = withDefaults(defineProps<{
@@ -116,7 +116,19 @@ function followPosition() {
   return Math.max(0, Math.min(center, pane.scrollHeight - pane.clientHeight))
 }
 
-function noteUserScroll() { userScrolling = true }
+let followFrame: number | undefined
+let ripple: Animation[] = []
+function stopFollowing() {
+  if (followFrame !== undefined) cancelAnimationFrame(followFrame)
+  followFrame = undefined
+  for (const effect of ripple) effect.cancel()
+  ripple = []
+}
+onBeforeUnmount(stopFollowing)
+function noteUserScroll() {
+  stopFollowing()
+  userScrolling = true
+}
 
 const previewTime=ref('')
 const previewRow=ref(-1)
@@ -136,10 +148,38 @@ function onScroll() {
 }
 
 function followCurrent() {
+  stopFollowing()
   userScrolling = false
   browsing.value = false
   const top = followPosition()
-  if (top !== null) box.value?.scrollTo?.({ top, behavior: motionEnabled() ? 'smooth' : 'instant' })
+  if (top !== null) box.value?.scrollTo?.({ top, behavior: 'instant' })
+}
+
+// A single clock keeps the scroll and trailing lines in sync on short phrases.
+function advanceLine(index: number) {
+  const pane = box.value
+  const top = followPosition()
+  if (!pane || top === null || !motionEnabled() || !pane.scrollTo) return followCurrent()
+  stopFollowing()
+  const start = pane.scrollTop
+  const distance = top - start
+  if (Math.abs(distance) < 1) return
+  const gap = (rows.value[index + 1]?.time ?? Infinity) - rows.value[index].time
+  const duration = Math.min(phone.value ? 330 : 410, gap * .65)
+  if (duration < 100) return followCurrent()
+  let row = pane.querySelector('.lyric-line.active')?.parentElement?.nextElementSibling
+  const lag = Math.min(phone.value ? 3 : 5, Math.abs(distance) * .09) * Math.sign(distance)
+  for (let i = 1; row?.animate && i <= (phone.value ? 2 : 3); i++, row = row.nextElementSibling) {
+    ripple.push(row.animate([{ translate:'0 0' }, { translate:'0 ' + lag * i + 'px', offset:.35 }, { translate:'0 0' }],
+      { duration:duration * (.76 + i * .08), easing:'ease-in-out' }))
+  }
+  const began = performance.now()
+  const tick = (now: number) => {
+    const t = Math.max(0, Math.min(1, (now - began) / duration))
+    pane.scrollTo({ top:start + distance * (1 - (1 - t) ** 3), behavior:'instant' })
+    followFrame = t < 1 ? requestAnimationFrame(tick) : undefined
+  }
+  followFrame = requestAnimationFrame(tick)
 }
 
 function wordProgress(time: number, duration: number, now: number): number {
@@ -214,24 +254,16 @@ watch([rows, currentIndex, language], () => {
 watch(() => clock.value, (seconds) => updateActiveWords(seconds), { flush: 'post' })
 
 watch(rows, () => { browsing.value = false; userScrolling = false })
-// Offset only nearby rows on a normal one-line advance. Seeking and manual browsing stay immediate.
-watch(currentIndex, (index, previous) => {
-  const pane = box.value
-  if (previous < 0 || index !== previous + 1 || !motionEnabled() || browsing.value || scrubbing.value ||
-      !pane?.clientHeight || userScrolling || !pane.scrollHeight || pane.scrollHeight <= pane.clientHeight) return
-  const active = pane.querySelector('.lyric-line.active')?.parentElement
-  if (!active?.animate) return
-  let row = active.nextElementSibling
-  for (let i = 1; row && i <= 3; i++, row = row.nextElementSibling) {
-    row.animate([{ translate:'0 0' }, { translate:'0 ' + i * 2 + 'px', offset:.35 }, { translate:'0 0' }],
-      { duration:260 + i * 34, easing:'ease-in-out' })
-  }
-}, { flush: 'post' })
-watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
-  await nextTick()
+watch([currentIndex, rows, fontSize, language, scrubbing], ([index, lines, size, lang, dragging], old) => {
+  stopFollowing()
   updateEdges()
-  if (!browsing.value && !scrubbing.value) followCurrent()
-}, { immediate: true })
+  if (browsing.value || dragging) return
+  const [previous, previousLines, previousSize, previousLang, wasDragging] = old
+  if (previous >= 0 && index === previous + 1 && lines === previousLines && size === previousSize &&
+      lang === previousLang && !wasDragging && !userScrolling) advanceLine(index)
+  else followCurrent()
+}, { flush:'post' })
+onMounted(followCurrent)
 </script>
 
 <template>
@@ -342,6 +374,8 @@ watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
 .lyric-line:hover { opacity: .85; }
 .lyric-line.sung { opacity: .8; }
 .lyric-line.active { opacity: 1; transform: scale(1.02); }
+.lyric-panel.browsing .lyric-line { transform:none; }
+.lyric-panel.browsing .lyric-line:not(:hover,:focus-visible) { opacity:.82; }
 .lyric-main { display: inline-block; line-height: 1.75; font-weight: 500; color: var(--text-2, #67707f); }
 .lyric-main {
   background-image: linear-gradient(90deg, var(--ktv-fill), var(--ktv-glint));
@@ -428,6 +462,8 @@ watch([currentIndex, rows, fontSize, language, scrubbing], async () => {
 .lyric-line.empty-line:has(.interlude) { height:auto; line-height:1.4; }
 .interlude { letter-spacing:.35em; color:var(--primary); -webkit-text-fill-color:currentColor; }
 @media(min-width:801px) {
+  .lyric-panel:not(.browsing) .lyric-line.middle:not(:hover,:focus-visible) { transform:scale(.986); }
+  .lyric-panel:not(.browsing) .lyric-line.far:not(:hover,:focus-visible) { transform:scale(.972); }
   .lyric-panel:not(:hover,:focus-within) .lyric-line.nearby { opacity:.76; }
   .lyric-panel:not(:hover,:focus-within) .lyric-line.middle { opacity:.54; }
   .lyric-panel:not(:hover,:focus-within) .lyric-line.far { opacity:.36; }

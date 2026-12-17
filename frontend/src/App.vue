@@ -3,6 +3,7 @@ import { CaretRightOutlined, PauseOutlined, LoadingOutlined } from '@ant-design/
 import { paletteKey } from './utils/playerContext'
 import { setupMobileBack, useBack } from './utils/mobileBack'
 import { applyMotion, revealTheme, motionEnabled } from './utils/motion'
+import { usePlayerTransition } from './utils/playerTransition'
 import './motion.css'
 import { applyAppearance, palette, isLightPalette, oppositePalette } from './utils/appearance'
 import { createPlayerVolume, playerVolumeKey } from './utils/playerVolume'
@@ -12,6 +13,7 @@ import { CustomerServiceOutlined } from '@ant-design/icons-vue'
 import SiteFooter from './components/SiteFooter.vue'
 import VinylDisc from './components/VinylDisc.vue'
 import SearchWorkbench, { type WorkMode } from './components/SearchWorkbench.vue'
+import SongLoading from './components/SongLoading.vue'
 import ResultSkeleton from './components/ResultSkeleton.vue'
 import { playbackOwner } from './utils/playbackOwner'
 import { trackMenuKey, type Continuation, type RadioControls } from './utils/playerContext'
@@ -88,7 +90,20 @@ const tourOpen = ref(false)
 const tourResetKey = ref(0)
 const tourAutoStart = ref(Boolean(localStorage.getItem('ct_cookie_consent')))
 const consentOpen = ref(false)
-const busy = ref(false)
+const workbench = ref<InstanceType<typeof SearchWorkbench>>()
+const loading = shallowRef<{ mode: WorkMode; track?: Track; origin?: DOMRect; level?: string }>()
+const busy = computed(() => !!loading.value)
+const showSongLoading = ref(false)
+const songLoading = ref<InstanceType<typeof SongLoading>>()
+let outgoingBounds: DOMRect | undefined
+watch(loading, (request, _, cleanup) => {
+  // Measure before the compact search header changes to the detail layout.
+  outgoingBounds = songLoading.value?.$el.getBoundingClientRect?.()
+  showSongLoading.value = false
+  if (!request?.track) return
+  const timer = window.setTimeout(() => { showSongLoading.value = true }, 120)
+  cleanup(() => clearTimeout(timer))
+}, { flush:'sync' })
 const errorMessage = ref('')
 const successMessage = ref('')
 const tracks = ref<Track[]>([])
@@ -134,6 +149,7 @@ const pendingId = ref<Track['id'] | null>(null)
 let playbackRequest = 0
 const showResume = computed(()=>isPhone.value && currentPage.value==='home' && showShelf.value && (active.value?.song.resume?.position ?? 0)>0)
 const minimized = computed(() => !!active.value && (active.value !== detail.value || currentPage.value !== 'home' || busy.value))
+usePlayerTransition(minimized, () => active.value?.key)
 function cancelSwitch() {
   playbackRequest++
   pendingId.value = null
@@ -271,14 +287,15 @@ function expandPlayer() {
   if (!active.value) return
   currentPage.value = 'home'
   requestVersion++
-  busy.value = toplistsLoading.value = false
+  loading.value = undefined
+  toplistsLoading.value = false
   clearPendingSourceChange()
   errorMessage.value = successMessage.value = ''
   detail.value = active.value
-  if (active.value.song.resume) void loadSongById(active.value.song.id)
+  if (active.value.song.resume) void loadSongById(active.value.song.id, asTrack(active.value.song))
   if (playbackQueue.value.length) listOriginId.value = String(active.value.song.id)
   else listOriginId.value = null
-  void nextTick(() => document.querySelector('.song-result.current-detail')?.scrollIntoView?.({block: 'center'}))
+  void nextTick(() => document.querySelector('.song-result.current-detail')?.scrollIntoView?.({block:'center', behavior:'instant'}))
 }
 
 function networkFailure(error: unknown) {
@@ -791,6 +808,70 @@ const changingQuality = ref(false)
 let qualityRequestId = 0
 const collection = ref<ResultCollection | null>(null)
 const resultTitle = ref('')
+function fadeSkeleton(el: Element, done: () => void) {
+  if (!motionEnabled() || el.hasAttribute('hidden') || !el.animate) return done()
+  el.setAttribute('aria-hidden', 'true')
+  const opacity = getComputedStyle(el).opacity
+  const node = el as HTMLElement
+  node.style.zIndex = '1'
+  if (!el.classList.contains('song-loading')) {
+    node.style.position = 'absolute'
+    node.style.inset = '0 0 auto'
+    el.animate([{opacity}, {opacity:0}], {duration:155}).finished.then(done, done)
+    return
+  }
+  // Freeze the outgoing card in viewport coordinates before mobile scrolls.
+  const bounds = outgoingBounds ?? el.getBoundingClientRect()
+  Object.assign(node.style, {
+    position:'fixed', left:bounds.left + 'px', top:bounds.top + 'px', width:bounds.width + 'px',
+  })
+  // The player mounts after the loading pane starts leaving. Match the actual
+  // sleeve and seek bar positions after the mobile scroll adjustment.
+  nextTick(() => {
+    const player = el.parentElement?.querySelector('.song-result.current-detail')
+    const duration = isPhone.value ? 220 : 285
+    const easing = 'cubic-bezier(.22,.75,.24,1)'
+    const entryShift = player ? parseFloat(getComputedStyle(player).translate.split(' ')[1]) || 0 : 0
+    function align(part: string, target: string, square: boolean) {
+      const item = el.querySelector(part)
+      const end = player?.querySelector(target)?.getBoundingClientRect()
+      if (!item || !end?.width) return
+      const box = item.getBoundingClientRect()
+      if (!box.width || !box.height) return
+      const scale = end.width / (square ? box.height : box.width)
+      const x = end.left - box.left
+      const y = end.top - entryShift - box.top + (square ? 0 : (end.height - box.height)/2)
+      const transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ',' + (square ? scale : 1) + ')'
+      item.animate([{transformOrigin:'top left', transform:'none'}, {transformOrigin:'top left', transform}], {duration, easing})
+    }
+    align('.loading-art', '.detail-sleeve', true)
+    align('.loading-line', '.seek-track', false)
+    el.animate([{opacity}, {opacity:.88, offset:.35}, {opacity:0}], {duration}).finished.then(done, done)
+  })
+}
+const resultLists = ref<HTMLElement>()
+// Run entry effects once per result set, not each time v-show reveals it.
+let presented: Track[] | undefined
+let presentedCount = 0
+watch(() => {
+  const rows = collection.value?.tracks ?? tracks.value
+  return { rows, count:rows.length, shown:!busy.value && !song.value }
+}, ({ rows, count, shown }) => {
+  if (!count) { presented = undefined; presentedCount = 0; return }
+  if (!shown || !resultLists.value) return
+  const fresh = rows !== presented
+  const start = fresh ? 0 : presentedCount
+  presented = rows
+  presentedCount = count
+  if (!motionEnabled() || start >= count) return
+  const frames = [{ opacity:0, translate:'0 8px' }, { opacity:1, translate:'0 0' }]
+  const timing = { duration:245, easing:'cubic-bezier(.22,.75,.24,1)' }
+  if (fresh) resultLists.value.querySelector('.track-list-card')?.animate?.(frames, timing)
+  const entries = resultLists.value.querySelectorAll('.track-row')
+  for (let i = start; i < Math.min(start + 7, entries.length); i++) {
+    entries[i].animate?.(frames, { ...timing, delay:(i - start) * 26, fill:'backwards' })
+  }
+}, { flush:'post' })
 const resultFilters=ref(emptyFilters())
 const submittedKeyword = ref('')
 const tabTitle = computed(() => {
@@ -1064,7 +1145,7 @@ async function openArtistBySong(id:Track['id']) {
   smartInput.value = false
   query.value = ''
   const version = ++requestVersion
-  busy.value = true
+  loading.value = {mode:'artist'}
   errorMessage.value = ''
   try {
     const artist = await getArtistRadio(id)
@@ -1074,14 +1155,14 @@ async function openArtistBySong(id:Track['id']) {
   } catch {
     if (version === requestVersion) errorMessage.value = '暂时无法获取歌手热门歌曲'
   } finally {
-    if (version === requestVersion) busy.value = false
+    if (version === requestVersion) loading.value = undefined
   }
 }
 
 function changeMode(nextMode: WorkMode) {
   if (nextMode === mode.value) return
   requestVersion += 1
-  busy.value = false
+  loading.value = undefined
   toplistsLoading.value = false
   mode.value = nextMode
   query.value = ''
@@ -1094,7 +1175,7 @@ function changeMode(nextMode: WorkMode) {
 async function loadToplists() {
   errorMessage.value = ''
   const requestId = ++requestVersion
-  busy.value = true
+  loading.value = {mode:'toplist'}
   toplistsLoading.value = true
   resultTitle.value = '官方榜单'
   try {
@@ -1105,7 +1186,7 @@ async function loadToplists() {
     if (requestId === requestVersion && mode.value === 'toplist') reportFailure(getErrorMessage(error), loadToplists)
   } finally {
     if (requestId === requestVersion) {
-      busy.value = false
+      loading.value = undefined
       toplistsLoading.value = false
     }
   }
@@ -1272,16 +1353,17 @@ async function submitWorkbench(value: { mode: WorkMode; query: string; quality: 
       ? isSongIdOrLink(value.query)
       : isResourceIdOrLink(value.query, submittedMode)
     if (!validInput) {
+      workbench.value?.feedback(false)
       showInvalidInputNotice(submittedMode)
       return
     }
   }
-  busy.value = true
+  loading.value = {mode:submittedMode}
   toplistsLoading.value = submittedMode === 'toplist'
 
   try {
     if (submittedMode === 'download') {
-      busy.value = false
+      loading.value = undefined
       const name = value.query.replace(/^.*[\\/]/, '').slice(0, 80) || '单曲下载'
       const key = 'direct-' + value.query
       directKey.value = key
@@ -1329,8 +1411,9 @@ async function submitWorkbench(value: { mode: WorkMode; query: string; quality: 
     if (requestId === requestVersion) reportFailure(getErrorMessage(error), () => submitWorkbench(value))
   } finally {
     if (requestId === requestVersion) {
-      busy.value = false
+      loading.value = undefined
       toplistsLoading.value = false
+      workbench.value?.feedback(!errorMessage.value)
     }
   }
 }
@@ -1384,7 +1467,7 @@ onUnmounted(() => {
 
 function resetWorkbench() {
   requestVersion += 1
-  busy.value = false
+  loading.value = undefined
   smartInput.value = true
   changeMode('single')
   query.value = ''
@@ -1511,29 +1594,39 @@ function loadSong(track: Track) {
   listOriginId.value = String(track.id)
   if (active.value && String(active.value.song.id) === String(track.id)) {
     if (active.value.song.resume) {
-      void loadSongById(track.id)
+      void loadSongById(track.id, track)
       return
     }
     expandPlayer()
     recordHistory(active.value.song)
-  } else void loadSongById(track.id)
+  } else void loadSongById(track.id, track)
 }
 
-async function loadSongById(id: string | number) {
+async function loadSongById(id: string | number, track?: Track) {
   const requestId = ++requestVersion
   const level = quality.value
   clearPendingSourceChange()
   errorMessage.value = ''
   successMessage.value = ''
-  busy.value = true
+  const row = document.getElementById('track-title-' + id)?.closest<HTMLElement>('.track-row')
+  const origin = row?.querySelector('img')?.getBoundingClientRect()
+  loading.value = {mode:'single', track, origin, level}
+  if (row && motionEnabled()) {
+    row.animate?.([{backgroundColor:'var(--primary-a15)'}, {backgroundColor:'transparent'}], {duration:180})
+  }
   try {
     const details = await parseSong(String(id), level)
     if (requestId !== requestVersion) return
-    showParsedSong(details, level)
+    showParsedSong(!details.pic && track?.picUrl ? { ...details, pic:track.picUrl } : details, level)
   } catch (error) {
-    if (requestId === requestVersion) reportFailure(getErrorMessage(error), () => loadSongById(id))
+    if (requestId === requestVersion) {
+      reportFailure(getErrorMessage(error), () => loadSongById(id, track))
+      if (row && resultScroll !== undefined) nextTick(() => {
+        if (requestId === requestVersion && resultScroll !== undefined) window.scrollTo({top:resultScroll, behavior:'instant'})
+      })
+    }
   } finally {
-    if (requestId === requestVersion) busy.value = false
+    if (requestId === requestVersion) loading.value = undefined
   }
 }
 
@@ -1562,7 +1655,7 @@ function loadHistoryEntry(entry: TrackHistoryEntry) {
   if (mode.value !== 'single') changeMode('single')
   listOriginId.value = null
   query.value = entry.id
-  void loadSongById(entry.id)
+  void loadSongById(entry.id, {id:entry.id, name:entry.name, artists:entry.artist})
 }
 
 function decideHistoryImport(importEntries: boolean) {
@@ -1627,14 +1720,14 @@ async function returnToTracks() {
 async function loadChart(chart: Chart) {
   const requestId = ++requestVersion
   errorMessage.value = ''
-  busy.value = true
+  loading.value = {mode:'playlist'}
   try {
     const details = await parseCollection('playlist', String(chart.id))
     if (requestId === requestVersion) collection.value = details
   } catch (error) {
     if (requestId === requestVersion) reportFailure(getErrorMessage(error), () => loadChart(chart))
   } finally {
-    if (requestId === requestVersion) busy.value = false
+    if (requestId === requestVersion) loading.value = undefined
   }
 }
 
@@ -1921,7 +2014,7 @@ provide(trackMenuKey, {
     else {
       currentPage.value = 'home'
       mobilePanel.value = 'lyrics'
-      void loadSongById(track.id)
+      void loadSongById(track.id, track)
     }
   },
   download: track => void downloadTrack(track),
@@ -2030,7 +2123,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
         <button @click="editSearch"><span>{{submittedKeyword}}</span><span>修改搜索</span></button>
       </nav>
       <Card class="workbench-card" :bordered="false">
-        <SearchWorkbench :recent="recent" @clear-recent="saveRecent([])" @remove-recent="saveRecent(recent.filter(q=>q!==$event))" :compact="compactHistory && !song"
+        <SearchWorkbench ref="workbench" :recent="recent" @clear-recent="saveRecent([])" @remove-recent="saveRecent(recent.filter(q=>q!==$event))" :compact="compactHistory && !song"
           :class="{ 'has-playback': playing }"
           :mode="mode"
           :smart="smartInput"
@@ -2042,6 +2135,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
           :song-selected="Boolean(song)"
           :changing-quality="changingQuality"
           :busy="busy"
+          :searching="loading?.mode === 'search'"
           :toplists-loading="toplistsLoading"
           @submit="submitWorkbench"
         />
@@ -2160,7 +2254,11 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
       />
 
       <section v-show="busy || song || collection || resultTitle || charts.length || tracks.length" class="results-area" aria-live="polite" aria-label="解析结果">
-        <ResultSkeleton v-if="busy" :mode="mode" />
+        <Transition :css="false" @leave="fadeSkeleton">
+          <SongLoading ref="songLoading" v-if="loading?.track && showSongLoading" :key="loading.track.id"
+            :track="loading.track" :quality="loading.level || quality" :origin="loading.origin" :with-back="listOriginId !== null" />
+          <ResultSkeleton v-else-if="loading && !loading.track" :mode="loading.mode" />
+        </Transition>
           <SongResult
             v-for="session in sessions"
             :key="session.key"
@@ -2217,7 +2315,7 @@ provide(paletteKey,(ktvPalette,ktvColor=preferences.value.ktvColor,ktvEndColor=p
             @autoplay-handled="session.autoplay = false"
           />
 
-        <div v-show="!busy && !song" class="result-lists">
+        <div ref="resultLists" v-show="!song && (!busy || (loading?.track && !showSongLoading))" :inert="busy" :class="{ departing:loading?.track && !showSongLoading }" class="result-lists">
           <TrackList
             :queued="orderedQueue" :preview-failure="previewFailure" :current-id="active?.song.id" @locate="locateQueued" @append-all="appendCollection"
             v-if="collection"
